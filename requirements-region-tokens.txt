@@ -1,0 +1,5 @@
+transformers @ https://github.com/huggingface/transformers/archive/fd3cf0140de03f7619ac95b5cfed05b711ff9e22.zip
+Pillow>=11.3,<13
+safetensors>=0.5,<1
+numpy>=1.26,<3
+pydantic-settings>=2.5,<3

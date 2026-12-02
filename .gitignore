@@ -1,0 +1,13 @@
+.venv*/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.env
+build/
+dist/
+models/
+outputs/
+requirements-region-tokens.runtime.lock.txt
+graphify-out/
