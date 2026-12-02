@@ -1,21 +1,47 @@
 """Choose which detector boxes reach the caption model, and merge results back."""
 
 import copy
+import math
 
 from app.vision_results import concept, iou
 
 MAX_REGIONS = 31
 DEDUP_IOU = 0.6
-SELECTION_VERSION = "score-ranked-concept-family-dedup-v2"
+SELECTION_VERSION = "score-ranked-concept-family-dedup-v3-min-size"
 
 
-def priority(obj, index):
-    """Higher score first; ties keep detector order."""
+def priority(obj, index, image_size=None):
+    """Higher score first; ties keep detector order.
+
+    With image_size, score is weighted by sqrt(relative area): a confident large object
+    outranks a speck that scored a little higher.
+    """
     score = obj.get("score")
-    return (-(score if isinstance(score, (int, float)) else 0.0), index)
+    value = score if isinstance(score, (int, float)) else 0.0
+    if image_size:
+        x1, y1, x2, y2 = obj["bbox_2d"]
+        value *= math.sqrt(max(0.0, (x2 - x1) * (y2 - y1)) / (image_size[0] * image_size[1]))
+    return (-value, index)
 
 
-def select_regions(objects, limit=MAX_REGIONS, iou_threshold=DEDUP_IOU):
+def too_small(obj, image_size, min_side, min_area):
+    x1, y1, x2, y2 = obj["bbox_2d"]
+    width, height = x2 - x1, y2 - y1
+    return (
+        min(width, height) < min_side or width * height < min_area * image_size[0] * image_size[1]
+    )
+
+
+def select_regions(
+    objects,
+    limit=MAX_REGIONS,
+    iou_threshold=DEDUP_IOU,
+    *,
+    image_size=None,
+    min_side=0,
+    min_area=0.0,
+    rank_by_area=False,
+):
     """Drop overlapping boxes of the same concept family, then keep the top `limit` by score.
 
     A family groups near-synonyms (knife/kitchen knife, car/taxi, paper/document), so
@@ -24,10 +50,14 @@ def select_regions(objects, limit=MAX_REGIONS, iou_threshold=DEDUP_IOU):
     Returns (selected objects in original order, skipped records). Runs before any
     caption model loads, so crowded scenes no longer fail after the expensive steps.
     """
-    order = sorted(range(len(objects)), key=lambda i: priority(objects[i], i))
+    weight = image_size if rank_by_area else None
+    order = sorted(range(len(objects)), key=lambda i: priority(objects[i], i, weight))
     kept, skipped = [], []
     for i in order:
         obj = objects[i]
+        if image_size and (min_side or min_area) and too_small(obj, image_size, min_side, min_area):
+            skipped.append({"id": obj["id"], "reason": "too_small"})
+            continue
         family = concept(obj["label"])
         twin = next(
             (

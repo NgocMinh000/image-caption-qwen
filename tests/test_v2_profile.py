@@ -139,8 +139,9 @@ def test_messages_carry_positions_and_one_image_per_region():
     chat = crops.messages(rows, layout["regions"], "system")
     parts = chat[1]["content"]
     assert sum(p["type"] == "image" for p in parts) == len(images) == 3
-    assert "bbox_2d [0, 0, 333, 500]" in parts[2]["text"]
-    assert "obj-0, obj-1" in parts[-1]["text"]
+    assert parts[2]["text"].startswith("Vùng R1: bbox_2d [0, 0, 333, 500]")
+    assert "obj-" not in json.dumps(chat, ensure_ascii=False)  # archive IDs never shown
+    assert "R1, R2" in parts[-1]["text"]
     empty = crops.messages([], [], "system")[1]["content"]
     assert sum(p["type"] == "image" for p in empty) == 1
 
@@ -166,18 +167,18 @@ def test_caption_crops_through_the_native_processor(tmp_path, monkeypatch):
         "caption": "Một chiếc túi.",
         "objects": [
             {
-                "id": "obj-0",
+                "id": "R1",
                 "name_vi": "Túi",
                 "description_vi": "Trắng.",
                 "status": "confirmed",
                 "duplicate_of": None,
             },
             {
-                "id": "obj-1",
+                "id": "R2",
                 "name_vi": "Túi",
-                "description_vi": "Mờ.",
-                "status": "uncertain",
-                "duplicate_of": None,
+                "description_vi": "Trùng.",
+                "status": "duplicate",
+                "duplicate_of": "R1",
             },
         ],
         "relations": [],
@@ -206,7 +207,11 @@ def test_caption_crops_through_the_native_processor(tmp_path, monkeypatch):
     config = {**PROFILES["v2"]["caption"], "crop_min_tokens": 4, "crop_max_tokens": 16}
     result = backend.caption_crops(Image.new("RGB", (96, 64), "white"), rows, tmp_path, config)
     assert result["caption"] == "Một chiếc túi."
-    assert [o["status"] for o in result["objects"]] == ["confirmed", "uncertain"]
+    assert [(o["id"], o["status"], o["duplicate_of"]) for o in result["objects"]] == [
+        ("obj-0", "confirmed", None),
+        ("obj-1", "duplicate", "obj-0"),
+    ]
+    assert result["visual_blocks"]["local_ids"] == {"R1": "obj-0", "R2": "obj-1"}
     grids = calls[0]["image_grid_thw"].tolist()
     regions = result["visual_blocks"]["regions"]
     assert len(grids) == 3 and [g[2] * 16 for g in grids[1:]] == [
@@ -339,3 +344,56 @@ def test_dino_empty_result_has_no_phantom_label():
     backend.model = lambda **kwargs: None
     raw = backend.detect(Image.new("RGB", (8, 8)), "car.", 0.3, 0.25)
     assert raw == {"boxes": [], "scores": [], "text_labels": []}
+
+
+def test_selection_drops_specks_and_weighs_area():
+    from app.selection import select_regions
+
+    objects = [
+        {"id": "speck", "label": "security camera", "bbox_2d": [0, 0, 9, 7], "score": 0.9},
+        {"id": "small", "label": "cup", "bbox_2d": [0, 0, 30, 30], "score": 0.8},
+        {"id": "large", "label": "person", "bbox_2d": [100, 100, 600, 900], "score": 0.5},
+    ]
+    kept, skipped = select_regions(
+        objects,
+        limit=1,
+        image_size=(1000, 1000),
+        min_side=20,
+        min_area=0.0005,
+        rank_by_area=True,
+    )
+    assert [o["id"] for o in kept] == ["large"]
+    assert {s["id"]: s["reason"] for s in skipped} == {
+        "speck": "too_small",
+        "small": "region_limit",
+    }
+
+
+def test_caption_prefix_is_stripped_and_recorded():
+    from app.grounded_scene import validate_scene
+
+    raw = json.dumps({"caption": "Ảnh 1: một người đi xe đạp.", "objects": [], "relations": []})
+    result = validate_scene(raw, [])
+    assert result["caption"] == "Một người đi xe đạp."
+    assert "stripped_caption_prefix" in result["repairs"]
+
+
+def test_cjk_tokens_are_found_and_blocked(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import torch
+    from transformers import AutoTokenizer
+
+    from app.region_token_backend import BlockTokens, cjk_token_ids
+
+    assets = Path(__file__).parents[1] / "assets/region-token-processor"
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    tokenizer = AutoTokenizer.from_pretrained(assets, local_files_only=True)
+    blocked = set(cjk_token_ids(tokenizer))
+    han = tokenizer.encode("格子", add_special_tokens=False)
+    viet = tokenizer.encode("áo sơ mi kẻ ô", add_special_tokens=False)
+    assert set(han) <= blocked and not set(viet) & blocked
+    assert cjk_token_ids(tokenizer) == sorted(blocked)  # second call reads the cache
+    scores = torch.zeros(1, len(tokenizer))
+    BlockTokens(han)(None, scores)
+    assert torch.isneginf(scores[0, han]).all() and scores[0, viet[0]] == 0

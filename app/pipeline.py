@@ -93,8 +93,14 @@ def run_image(
             raise ValueError("No detector objects to caption")
         # Bound the region count before loading Qwen; skipped IDs stay in the result.
         emit("select", objects=len(source["objects"]))
+        rules = config["selection"]
         selected, skipped = select_regions(
-            source["objects"], limit=config["selection"]["max_regions"]
+            source["objects"],
+            limit=rules["max_regions"],
+            image_size=image.size,
+            min_side=rules.get("min_side", 0),
+            min_area=rules.get("min_area", 0.0),
+            rank_by_area=rules.get("rank_by_area", False),
         )
         rows = evidence(selected, image.width, image.height)
         emit("load_caption")
