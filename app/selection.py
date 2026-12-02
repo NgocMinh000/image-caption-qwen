@@ -7,20 +7,54 @@ from app.vision_results import concept, iou
 
 MAX_REGIONS = 31
 DEDUP_IOU = 0.6
-SELECTION_VERSION = "score-ranked-concept-family-dedup-v3-min-size"
+SELECTION_VERSION = "score-ranked-concept-family-dedup-v4-person-first"
+
+# Worn items: the person's own description already covers them, so they rank lower.
+APPAREL = frozenset(
+    {
+        "shirt",
+        "jacket",
+        "coat",
+        "pants",
+        "dress",
+        "skirt",
+        "sock",
+        "shoe",
+        "sandal",
+        "slipper",
+        "boot",
+        "glove",
+        "scarf",
+        "belt",
+        "upper clothing",
+        "lower clothing",
+        "footwear",
+    }
+)
 
 
-def priority(obj, index, image_size=None):
-    """Higher score first; ties keep detector order.
+def kind_weight(obj, person_weight, apparel_weight):
+    family = concept(obj["label"])
+    if family == "person":
+        return person_weight
+    if family in APPAREL or obj["label"].strip().lower() in APPAREL:
+        return apparel_weight
+    return 1.0
+
+
+def priority(obj, index, image_size=None, person_weight=1.0, apparel_weight=1.0):
+    """Higher value first; ties keep detector order.
 
     With image_size, score is weighted by sqrt(relative area): a confident large object
-    outranks a speck that scored a little higher.
+    outranks a speck that scored a little higher. Kind weights favour people over
+    the clothes they wear.
     """
     score = obj.get("score")
     value = score if isinstance(score, (int, float)) else 0.0
     if image_size:
         x1, y1, x2, y2 = obj["bbox_2d"]
         value *= math.sqrt(max(0.0, (x2 - x1) * (y2 - y1)) / (image_size[0] * image_size[1]))
+    value *= kind_weight(obj, person_weight, apparel_weight)
     return (-value, index)
 
 
@@ -32,6 +66,13 @@ def too_small(obj, image_size, min_side, min_area):
     )
 
 
+def contained(a, b):
+    """Share of the smaller box that lies inside the other."""
+    inter = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return inter / smaller if smaller > 0 else 0.0
+
+
 def select_regions(
     objects,
     limit=MAX_REGIONS,
@@ -41,18 +82,27 @@ def select_regions(
     min_side=0,
     min_area=0.0,
     rank_by_area=False,
+    contain_threshold=None,
+    max_per_label=None,
+    person_weight=1.0,
+    apparel_weight=1.0,
 ):
-    """Drop overlapping boxes of the same concept family, then keep the top `limit` by score.
+    """Drop overlapping boxes of the same concept family, then keep the top `limit`.
 
     A family groups near-synonyms (knife/kitchen knife, car/taxi, paper/document), so
-    one object reported under two labels reaches the caption model once.
+    one object reported under two labels reaches the caption model once. With
+    contain_threshold, a box mostly inside another of its family is a duplicate too;
+    max_per_label keeps eight parked cars from taking every slot.
 
     Returns (selected objects in original order, skipped records). Runs before any
     caption model loads, so crowded scenes no longer fail after the expensive steps.
     """
     weight = image_size if rank_by_area else None
-    order = sorted(range(len(objects)), key=lambda i: priority(objects[i], i, weight))
-    kept, skipped = [], []
+    order = sorted(
+        range(len(objects)),
+        key=lambda i: priority(objects[i], i, weight, person_weight, apparel_weight),
+    )
+    kept, skipped, per_label = [], [], {}
     for i in order:
         obj = objects[i]
         if image_size and (min_side or min_area) and too_small(obj, image_size, min_side, min_area):
@@ -64,7 +114,13 @@ def select_regions(
                 k
                 for k in kept
                 if concept(objects[k]["label"]) == family
-                and iou(objects[k]["bbox_2d"], obj["bbox_2d"]) >= iou_threshold
+                and (
+                    iou(objects[k]["bbox_2d"], obj["bbox_2d"]) >= iou_threshold
+                    or (
+                        contain_threshold is not None
+                        and contained(objects[k]["bbox_2d"], obj["bbox_2d"]) >= contain_threshold
+                    )
+                )
             ),
             None,
         )
@@ -79,10 +135,13 @@ def select_regions(
                     "concept": family,
                 }
             )
+        elif max_per_label is not None and per_label.get(family, 0) >= max_per_label:
+            skipped.append({"id": obj["id"], "reason": "label_limit"})
         elif len(kept) >= limit:
             skipped.append({"id": obj["id"], "reason": "region_limit"})
         else:
             kept.append(i)
+            per_label[family] = per_label.get(family, 0) + 1
     kept.sort()
     return [objects[i] for i in kept], skipped
 

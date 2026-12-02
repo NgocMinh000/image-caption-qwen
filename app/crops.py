@@ -12,10 +12,12 @@ import math
 
 from PIL import Image
 
+from app.grounding_catalog import GROUP_CODES, OUTSIDE_GROUPS, label_vi
+
 FACTOR = 32  # Qwen3.5: 16 px patches merged 2x2 -> one token per 32x32 px
 OVERVIEW_MIN_PIXELS = 200704
 OVERVIEW_MAX_PIXELS = 602112
-CROPS_VERSION = "crops-v2-local-ids"
+CROPS_VERSION = "crops-v3-groups"
 
 
 def fit(width, height, min_pixels, max_pixels, factor=FACTOR):
@@ -91,12 +93,18 @@ Với từng vùng, xét vật nằm giữa vùng cắt, không phải vật bê
   màn hình không phải người thật: rejected.
 - duplicate: cùng một vật với vùng khác; duplicate_of là ID vùng đó. Các trạng thái
   khác dùng duplicate_of = null.
+group: nhóm của vật nhìn thấy, một trong: nguoi (người thật), phuong_tien (xe, tàu,
+thuyền, máy bay), thiet_bi_dien_tu (điện thoại, máy tính, màn hình, đồ điện), do_vat_ca_nhan
+(túi, mũ, kính, giày, quần áo, đồ dùng, đồ nội thất), cong_cu_vu_khi (dao, kéo, búa, cuốc,
+dụng cụ, vũ khí), giay_to (giấy, sách, vé, thẻ, tiền giấy), khac (không thuộc nhóm nào:
+poster, bảng hiệu, cây, tường, con vật...).
 name_vi: tên ngắn bằng tiếng Việt (ví dụ "xe đạp", "túi xách", "mũ bảo hiểm"), không
 chép nhãn tiếng Anh. description_vi: 1 câu tiếng Việt về chính vật đó: người (tóc,
 trang phục, phụ kiện, tư thế); phương tiện (loại, màu); vật khác (hình dạng, màu).
 Với uncertain/rejected/duplicate, description_vi nêu lý do. Không đọc chữ, không đoán
 danh tính, ý định, vật liệu hay quyền sở hữu.
-relations: tương tác nhìn thấy giữa hai vùng (cầm, đeo, đội, đẩy, ngồi trên, lái...);
+relations: luôn có khóa này. Ghi tương tác nhìn thấy giữa hai vùng, ví dụ người đeo ba
+lô, người đội mũ bảo hiểm, người cầm điện thoại, người ngồi trên ghế, người đi xe đạp;
 subject_id là người hoặc vật làm hành động; confirmed chỉ khi rõ và cả hai vật
 confirmed/corrected; không ghi vị trí trái/phải hay sở hữu thành quan hệ; [] là hợp lệ.
 caption: 1-3 câu tiếng Việt mô tả toàn cảnh: bối cảnh, người và vật chính, hoạt động.
@@ -124,6 +132,8 @@ def skeleton(ids):
                 "id": ids[0],
                 "name_vi": "...",
                 "description_vi": "...",
+                "group": "nguoi|phuong_tien|thiet_bi_dien_tu|do_vat_ca_nhan|cong_cu_vu_khi"
+                "|giay_to|khac",
                 "status": "confirmed|corrected|uncertain|rejected|duplicate",
                 "duplicate_of": None,
             },
@@ -155,6 +165,46 @@ def to_archive_ids(result, rows):
     return mapping
 
 
+def enforce_groups(result, rows):
+    """Keep every reported object inside the six groups.
+
+    The model names the object it sees and picks its group. "khac" (outside the six
+    groups) becomes rejected; a group other than the detector's moves the object to
+    that group and turns confirmed into corrected. Relations to objects rejected here
+    are dropped. Every change is listed in result["repairs"].
+    """
+    detector = {row["id"]: row.get("category") for row in rows}
+    repairs = result["repairs"]
+    for obj in result["objects"]:
+        group = obj.pop("group", None)
+        if obj["status"] in ("rejected", "duplicate") or group is None:
+            continue
+        if group == OUTSIDE_GROUPS:
+            repairs.append(f"out_of_groups_to_rejected:{obj['id']}")
+            obj.update(
+                status="rejected",
+                description_vi=f"Không thuộc 6 nhóm đối tượng: {obj['name_vi']}.",
+            )
+        elif group in GROUP_CODES:
+            category = GROUP_CODES[group]
+            if detector.get(obj["id"]) and category != detector[obj["id"]]:
+                repairs.append(f"regrouped:{obj['id']}:{detector[obj['id']]}->{category}")
+                obj["category"] = category
+                if obj["status"] == "confirmed":
+                    obj["status"] = "corrected"
+        else:
+            repairs.append(f"unknown_group:{obj['id']}")
+    rejected = {o["id"] for o in result["objects"] if o["status"] == "rejected"}
+    kept = [
+        r
+        for r in result["relations"]
+        if r["subject_id"] not in rejected and r["object_id"] not in rejected
+    ]
+    if len(kept) != len(result["relations"]):
+        repairs.append("dropped_relations_to_rejected")
+    result["relations"] = kept
+
+
 def messages(rows, regions, system_prompt):
     """Chat messages with one image placeholder per prepared image, in order.
 
@@ -165,7 +215,8 @@ def messages(rows, regions, system_prompt):
     for local, row, region in zip(ids, rows, regions, strict=True):
         text = (
             f"Vùng {local}: bbox_2d {region['bbox_2d']}, {row['position_vi'].lower()}; "
-            f"detector gợi ý {json.dumps(row['detector_label'], ensure_ascii=False)}."
+            f"detector gợi ý {json.dumps(label_vi(row['detector_label']), ensure_ascii=False)}"
+            f" ({row['detector_label']})."
         )
         content.extend([{"type": "text", "text": text}, {"type": "image"}])
     if rows:

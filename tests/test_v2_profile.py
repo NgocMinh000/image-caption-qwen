@@ -397,3 +397,106 @@ def test_cjk_tokens_are_found_and_blocked(tmp_path, monkeypatch):
     scores = torch.zeros(1, len(tokenizer))
     BlockTokens(han)(None, scores)
     assert torch.isneginf(scores[0, han]).all() and scores[0, viet[0]] == 0
+
+
+def test_every_catalog_label_has_a_vietnamese_hint():
+    from app.grounding_catalog import LABEL_VI, label_vi
+
+    catalog = {label for labels in GROUP_LABELS.values() for label in labels}
+    assert catalog == set(LABEL_VI)
+    assert label_vi("Helmet") == "mũ bảo hiểm"
+    assert label_vi("knife kitchen knife") == "dao bếp"  # merged DINO phrase
+    assert label_vi("lamp post") == "lamp post"
+
+
+def test_groups_keep_objects_inside_the_six_groups():
+    from app.crops import enforce_groups
+
+    rows = [
+        {"id": "a", "category": "document"},
+        {"id": "b", "category": "electronic_device"},
+        {"id": "c", "category": "person"},
+        {"id": "d", "category": "vehicle"},
+    ]
+
+    def obj(identifier, group, status="confirmed"):
+        return {
+            "id": identifier,
+            "name_vi": "x",
+            "description_vi": "y",
+            "status": status,
+            "duplicate_of": None,
+            "group": group,
+        }
+
+    result = {
+        "objects": [
+            obj("a", "khac"),
+            obj("b", "do_vat_ca_nhan"),
+            obj("c", "nguoi"),
+            obj("d", "phuong_tien", "uncertain"),
+        ],
+        "relations": [
+            {
+                "subject_id": "c",
+                "object_id": "a",
+                "predicate_vi": "cầm",
+                "status": "confirmed",
+                "evidence_vi": "z",
+            }
+        ],
+        "repairs": [],
+    }
+    enforce_groups(result, rows)
+    by_id = {o["id"]: o for o in result["objects"]}
+    assert by_id["a"]["status"] == "rejected"  # a poster is not a document
+    assert (by_id["b"]["status"], by_id["b"]["category"]) == ("corrected", "personal_asset")
+    assert by_id["c"]["status"] == "confirmed" and "category" not in by_id["c"]
+    assert by_id["d"]["status"] == "uncertain"
+    assert all("group" not in o for o in result["objects"])
+    assert result["relations"] == []
+    assert "out_of_groups_to_rejected:a" in result["repairs"]
+    assert "regrouped:b:electronic_device->personal_asset" in result["repairs"]
+
+
+def test_selection_favours_people_caps_labels_and_merges_nested_boxes():
+    from app.selection import select_regions
+
+    def box(identifier, label, bbox, score):
+        return {"id": identifier, "label": label, "bbox_2d": bbox, "score": score}
+
+    objects = [
+        box("table", "table", [0, 0, 600, 300], 0.8),
+        box("child", "person", [600, 0, 800, 300], 0.6),
+        box("coat", "coat", [0, 300, 400, 700], 0.8),
+        box("helmet-a", "helmet", [700, 700, 770, 740], 0.4),
+        box("helmet-b", "helmet", [700, 700, 770, 775], 0.3),
+        *[box(f"car-{i}", "car", [i * 100, 800, i * 100 + 90, 900], 0.7) for i in range(5)],
+    ]
+    kept, skipped = select_regions(
+        objects,
+        limit=8,
+        iou_threshold=0.5,
+        image_size=(1000, 1000),
+        rank_by_area=True,
+        contain_threshold=0.8,
+        max_per_label=3,
+        person_weight=2.0,
+        apparel_weight=0.5,
+    )
+    reasons = {s["id"]: s["reason"] for s in skipped}
+    kept_ids = {o["id"] for o in kept}
+    assert {"table", "child", "coat"} <= kept_ids
+    # Nested helmets (IoU only ~0.53): one is kept, the other is its duplicate.
+    assert len(kept_ids & {"helmet-a", "helmet-b"}) == 1
+    assert "duplicate_box" in (reasons.get("helmet-a"), reasons.get("helmet-b"))
+    assert sorted(reasons.values()) == ["duplicate_box", "label_limit", "label_limit"]
+
+    from app.selection import priority
+
+    def rank(o):
+        return priority(o, 0, (1000, 1000), 2.0, 0.5)
+
+    child, coat = objects[1], objects[2]
+    assert rank(child) < rank(coat)  # a person outranks a larger, more confident coat
+    assert priority(coat, 0, (1000, 1000)) < priority(child, 0, (1000, 1000))

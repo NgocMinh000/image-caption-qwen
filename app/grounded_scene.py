@@ -59,7 +59,7 @@ def scene_schema(ids):
     return schema
 
 
-OBJECT_KEYS = ("id", "name_vi", "description_vi", "status", "duplicate_of")
+OBJECT_KEYS = ("id", "name_vi", "description_vi", "status", "duplicate_of", "group")
 RELATION_KEYS = ("subject_id", "predicate_vi", "object_id", "status", "evidence_vi")
 MISSING_DESCRIPTION = "Mô hình không trả kết quả hợp lệ cho ID này."
 
@@ -134,6 +134,9 @@ def repair_objects(rows, ids, repairs):
             "status": status,
             "duplicate_of": target,
         }
+        if isinstance(row.get("group"), str):
+            # v2 asks which of the six groups the object belongs to; checked by the caller.
+            found[identifier]["group"] = row["group"].strip().lower()
     if not found and ids:
         # With regions to verify, a reply describing none of them is unusable. With no
         # regions (v2 on an image without detections) an empty list is the answer.
