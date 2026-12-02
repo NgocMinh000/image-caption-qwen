@@ -135,7 +135,11 @@ def select_regions(
                     "concept": family,
                 }
             )
-        elif max_per_label is not None and per_label.get(family, 0) >= max_per_label:
+        elif (
+            max_per_label is not None
+            and family != "person"  # every person matters; the cap is for parked cars
+            and per_label.get(family, 0) >= max_per_label
+        ):
             skipped.append({"id": obj["id"], "reason": "label_limit"})
         elif len(kept) >= limit:
             skipped.append({"id": obj["id"], "reason": "region_limit"})

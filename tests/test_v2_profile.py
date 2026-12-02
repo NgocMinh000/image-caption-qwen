@@ -399,64 +399,100 @@ def test_cjk_tokens_are_found_and_blocked(tmp_path, monkeypatch):
     assert torch.isneginf(scores[0, han]).all() and scores[0, viet[0]] == 0
 
 
-def test_every_catalog_label_has_a_vietnamese_hint():
-    from app.grounding_catalog import LABEL_VI, label_vi
+def test_every_catalog_label_has_a_vietnamese_name():
+    from app.grounding_catalog import LABEL_VI
 
     catalog = {label for labels in GROUP_LABELS.values() for label in labels}
     assert catalog == set(LABEL_VI)
-    assert label_vi("Helmet") == "mũ bảo hiểm"
-    assert label_vi("knife kitchen knife") == "dao bếp"  # merged DINO phrase
-    assert label_vi("lamp post") == "lamp post"
 
 
-def test_groups_keep_objects_inside_the_six_groups():
-    from app.crops import enforce_groups
+def test_names_resolve_to_catalog_labels_or_outside():
+    from app.naming import resolve
+
+    assert resolve("Áo khoác màu xanh") == ("label", "jacket")
+    assert resolve("cái cuốc") == ("label", "hoe")
+    assert resolve("xe hơi") == ("label", "car")
+    assert resolve("máy ảnh") == ("label", "camera")  # not the 'ảnh' outside term
+    assert resolve("thùng rác xanh") == ("outside", "thùng rác")
+    assert resolve("poster quảng cáo")[0] == "outside"
+    assert resolve("vật lạ") == (None, None)
+
+
+def test_decide_sets_status_from_the_models_own_name():
+    from app.naming import decide
 
     rows = [
-        {"id": "a", "category": "document"},
-        {"id": "b", "category": "electronic_device"},
-        {"id": "c", "category": "person"},
-        {"id": "d", "category": "vehicle"},
+        {"id": "hoe", "detector_label": "stun gun"},
+        {"id": "bike", "detector_label": "bicycle bicycle"},
+        {"id": "poster", "detector_label": "contract"},
+        {"id": "mirror-man", "detector_label": "person"},
+        {"id": "blob", "detector_label": "handbag"},
+        {"id": "far", "detector_label": "car"},
     ]
 
-    def obj(identifier, group, status="confirmed"):
+    def obj(identifier, name, description="y", status="confirmed"):
         return {
             "id": identifier,
-            "name_vi": "x",
-            "description_vi": "y",
+            "name_vi": name,
+            "description_vi": description,
             "status": status,
             "duplicate_of": None,
-            "group": group,
         }
 
     result = {
         "objects": [
-            obj("a", "khac"),
-            obj("b", "do_vat_ca_nhan"),
-            obj("c", "nguoi"),
-            obj("d", "phuong_tien", "uncertain"),
+            obj("hoe", "cái cuốc"),
+            obj("bike", "xe đạp"),
+            obj("poster", "tấm poster"),
+            obj("mirror-man", "người", "Người phản chiếu trong gương."),
+            obj("blob", "vật màu đen"),
+            obj("far", "ô tô", status="uncertain"),
         ],
         "relations": [
             {
-                "subject_id": "c",
-                "object_id": "a",
-                "predicate_vi": "cầm",
-                "status": "confirmed",
+                "subject_id": "mirror-man",
+                "object_id": "bike",
+                "predicate_vi": "đứng cạnh",
+                "status": "uncertain",
                 "evidence_vi": "z",
             }
         ],
         "repairs": [],
     }
-    enforce_groups(result, rows)
+    decide(result, rows)
     by_id = {o["id"]: o for o in result["objects"]}
-    assert by_id["a"]["status"] == "rejected"  # a poster is not a document
-    assert (by_id["b"]["status"], by_id["b"]["category"]) == ("corrected", "personal_asset")
-    assert by_id["c"]["status"] == "confirmed" and "category" not in by_id["c"]
-    assert by_id["d"]["status"] == "uncertain"
-    assert all("group" not in o for o in result["objects"])
+    hoe = by_id["hoe"]
+    assert (hoe["status"], hoe["category"], hoe["verified_label"]) == (
+        "corrected",
+        "tool_or_weapon_like",
+        "hoe",
+    )
+    assert by_id["bike"]["status"] == "confirmed"  # merged DINO phrase, same family
+    assert by_id["poster"]["status"] == "rejected"
+    assert by_id["mirror-man"]["status"] == "rejected"
+    assert by_id["blob"]["status"] == "uncertain"
+    assert by_id["far"]["status"] == "uncertain"  # the model's own doubt is kept
     assert result["relations"] == []
-    assert "out_of_groups_to_rejected:a" in result["repairs"]
-    assert "regrouped:b:electronic_device->personal_asset" in result["repairs"]
+    assert "named_other_label:hoe:stun gun->hoe" in result["repairs"]
+
+
+def test_merged_dino_phrases_join_their_family():
+    from app.vision_results import concept
+
+    assert concept("bicycle bicycle") == concept("bicycle")
+    assert concept("knife kitchen knife") == concept("knife")
+    assert concept("lamp post") == "lamp post"
+
+
+def test_people_are_exempt_from_the_label_cap():
+    from app.selection import select_regions
+
+    people = [
+        {"id": f"p{i}", "label": "person", "bbox_2d": [i * 100, 0, i * 100 + 80, 300], "score": 0.6}
+        for i in range(6)
+    ]
+    kept, skipped = select_regions(people, limit=12, max_per_label=3, image_size=(1000, 1000))
+    assert len(kept) == 6 and not skipped
 
 
 def test_selection_favours_people_caps_labels_and_merges_nested_boxes():

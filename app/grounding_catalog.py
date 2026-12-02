@@ -283,19 +283,8 @@ def group_prompt(group: str) -> str:
 
 LABEL_GROUP = {label: group for group, labels in GROUP_LABELS.items() for label in labels}
 
-# Group codes the caption model answers with; "khac" means outside the six groups.
-GROUP_CODES = {
-    "nguoi": "person",
-    "phuong_tien": "vehicle",
-    "thiet_bi_dien_tu": "electronic_device",
-    "do_vat_ca_nhan": "personal_asset",
-    "cong_cu_vu_khi": "tool_or_weapon_like",
-    "giay_to": "document",
-}
-OUTSIDE_GROUPS = "khac"
-
-# Vietnamese name of every catalog label: the hint the caption model sees, so it names
-# objects in Vietnamese instead of copying the English detector label.
+# Vietnamese name of every catalog label. app.naming maps the caption model's own name
+# for a region back to a label with it (plus synonyms).
 LABEL_VI = {
     "person": "người",
     # vehicle
@@ -552,18 +541,6 @@ LABEL_VI = {
     "check": "séc",
     "banknote": "tiền giấy",
 }
-
-
-def label_vi(label):
-    """Vietnamese hint for a detector label; merged DINO phrases fall back to a contained
-    catalog label, and unknown text is returned as is."""
-    name = " ".join(label.lower().split())
-    if name in LABEL_VI:
-        return LABEL_VI[name]
-    for known in sorted(LABEL_VI, key=len, reverse=True):
-        if known in name:
-            return LABEL_VI[known]
-    return label
 
 
 # Labels that can name the same physical object (hypernym/hyponym or look-alikes the

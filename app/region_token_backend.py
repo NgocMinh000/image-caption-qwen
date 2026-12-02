@@ -623,7 +623,7 @@ class RegionTokenBackend:
         import torch
         from transformers import LogitsProcessorList, StoppingCriteriaList
 
-        from app import crops
+        from app import crops, naming
         from app.grounded_prompt import SYSTEM_PROMPT
         from app.grounded_scene import validate_scene
 
@@ -748,7 +748,7 @@ class RegionTokenBackend:
         emit("validate")
         result = validate_scene(final, crops.local_ids(rows))
         layout["local_ids"] = crops.to_archive_ids(result, rows)
-        crops.enforce_groups(result, rows)
+        naming.decide(result, rows)
         (directory / "multimodal.json").write_text(
             json.dumps(layout, ensure_ascii=False, indent=2), encoding="utf-8"
         )
