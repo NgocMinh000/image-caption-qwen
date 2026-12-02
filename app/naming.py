@@ -1,21 +1,21 @@
-"""Turn the caption model's own Vietnamese name for a region into a status.
+"""Check the caption model's Vietnamese name for a region and set its status.
 
-v2 shows the model each crop without the detector's label (it copied the hint:
-a hoe became "dùi cui điện"). The model names what it sees; this module maps that
-name to a catalog label and decides:
+The model sees each crop with the detector's label as a Vietnamese hint (without a
+hint the 2B model lost track of which crop it described). It may keep the hint or
+write another name; this module maps the name to a catalog label and decides:
 
   same label family as the detector  -> confirmed
   another catalog label              -> corrected, category of that label
   a known thing outside the 6 groups -> rejected
-  a name the catalog cannot place    -> uncertain
+  a name the catalog cannot place    -> the model's own status, noted in repairs
 
-so every reported object stays inside the six groups by construction.
+so an object the model renamed out of the six groups never stays in them.
 """
 
 import re
 
 from app.grounding_catalog import LABEL_GROUP, LABEL_VI
-from app.vision_results import concept
+from app.vision_results import canonical, catalog_label, concept
 
 # Everyday Vietnamese names beyond LABEL_VI's one name per label.
 SYNONYMS = {
@@ -166,6 +166,13 @@ _PATTERN = re.compile(
 )
 
 
+def label_hint(detector_label):
+    """Vietnamese name for a detector label; merged DINO phrases use the catalog label
+    they contain, and text outside the catalog is returned as is."""
+    name = canonical(detector_label)
+    return LABEL_VI.get(name) or LABEL_VI.get(catalog_label(name), detector_label)
+
+
 def resolve(name):
     """("label", catalog_label) | ("outside", term) | (None, None) for a Vietnamese name.
 
@@ -209,8 +216,7 @@ def decide(result, rows):
                 description_vi=f"Không thuộc 6 nhóm đối tượng ({value}). {obj['description_vi']}",
             )
         else:
-            repairs.append(f"unmapped_name_to_uncertain:{identifier}")
-            obj["status"] = "uncertain"
+            repairs.append(f"unmapped_name:{identifier}")
     rejected = {o["id"] for o in result["objects"] if o["status"] == "rejected"}
     kept = [
         r

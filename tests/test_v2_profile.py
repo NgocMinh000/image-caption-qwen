@@ -140,8 +140,12 @@ def test_messages_carry_positions_and_one_image_per_region():
     parts = chat[1]["content"]
     assert sum(p["type"] == "image" for p in parts) == len(images) == 3
     assert parts[2]["text"].startswith("Vùng R1: bbox_2d [0, 0, 333, 500]")
+    assert parts[2]["text"].endswith('detector gợi ý "bag" (bag).')  # not in the catalog
     assert "obj-" not in json.dumps(chat, ensure_ascii=False)  # archive IDs never shown
     assert "R1, R2" in parts[-1]["text"]
+    tail = parts[-1]["text"]
+    assert tail.index('"objects"') < tail.index('"relations"')  # relations last
+    assert '"subject_id": "R1"' not in tail  # no concrete chain to copy
     empty = crops.messages([], [], "system")[1]["content"]
     assert sum(p["type"] == "image" for p in empty) == 1
 
@@ -401,9 +405,13 @@ def test_cjk_tokens_are_found_and_blocked(tmp_path, monkeypatch):
 
 def test_every_catalog_label_has_a_vietnamese_name():
     from app.grounding_catalog import LABEL_VI
+    from app.naming import label_hint
 
     catalog = {label for labels in GROUP_LABELS.values() for label in labels}
     assert catalog == set(LABEL_VI)
+    assert label_hint("Helmet") == "mũ bảo hiểm"
+    assert label_hint("knife kitchen knife") == "dao bếp"  # merged DINO phrase
+    assert label_hint("lamp post") == "lamp post"
 
 
 def test_names_resolve_to_catalog_labels_or_outside():
@@ -470,7 +478,8 @@ def test_decide_sets_status_from_the_models_own_name():
     assert by_id["bike"]["status"] == "confirmed"  # merged DINO phrase, same family
     assert by_id["poster"]["status"] == "rejected"
     assert by_id["mirror-man"]["status"] == "rejected"
-    assert by_id["blob"]["status"] == "uncertain"
+    assert by_id["blob"]["status"] == "confirmed"  # unplaceable name keeps model status
+    assert "unmapped_name:blob" in result["repairs"]
     assert by_id["far"]["status"] == "uncertain"  # the model's own doubt is kept
     assert result["relations"] == []
     assert "named_other_label:hoe:stun gun->hoe" in result["repairs"]

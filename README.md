@@ -11,22 +11,25 @@ Hai profile (`app/profiles.py`) chạy cùng một luồng, khác nhau ở cách
 | Ngưỡng DINO box / text / OWLv2 | 0.30 / 0.25 / 0.16 | 0.5 / 0.4 / 0.4 |
 | Lọc trùng | NMS trong từng detector theo họ nhãn, rồi fusion lấy trung bình box | Fusion giữ box DINO |
 | Qwen nhìn vùng | Crop từ ảnh gốc, nới 15% ngữ cảnh, encode lại 64–256 token mỗi vùng | Token cắt từ ảnh toàn cảnh |
-| Vị trí vùng trong prompt | `bbox_2d` thang 0–1000 và vị trí bằng chữ | Không có |
-| Sinh | Không thinking, sampling 0.7 / 0.8 / top-k 20, seed cố định | Thinking, greedy |
+| Vị trí vùng trong prompt | Vùng R1…Rn theo thứ tự ảnh, `bbox_2d` thang 0–1000, vị trí bằng chữ, gợi ý tiếng Việt | Không có |
+| Sinh | Không thinking, sampling 0.7 / 0.8 / top-k 20, seed cố định, chặn token chữ Hán/Nhật/Hàn | Thinking, greedy |
+| Trạng thái | Đối chiếu tên model ghi với catalog: nhãn khác thì `corrected` và đổi nhóm; vật ngoài 6 nhóm hoặc người trong gương/ảnh thì `rejected` | Theo model |
 | Caption | Mô tả toàn cảnh; ảnh không có detection vẫn có caption | Chỉ khẳng định vật đã kiểm chứng; không có detection thì dừng |
-| Số vùng tối đa | 24 | 31 |
+| Số vùng tối đa | 12; bỏ box nhỏ hơn 20 px hoặc 0,05% ảnh; người ×2, quần áo ×0,5; mỗi nhãn tối đa 3 box (trừ người) | 31 |
 
 ```mermaid
 flowchart TD
     A[Ảnh đầu vào] --> B[Chuẩn hóa EXIF, 16-bit, RGB]
     B --> C[DINO prompt ngắn + OWLv2 một lượt, 6 nhóm]
     C --> D[NMS từng detector, fusion, ID ổn định]
-    D --> E[Lọc trùng họ nhãn, chọn tối đa 24 vùng]
-    E --> F[Toàn cảnh + crop từng vùng, kèm bbox_2d]
+    D --> E[Lọc trùng và box lồng nhau, ưu tiên người, tối đa 12 vùng]
+    E --> F[Toàn cảnh + crop R1..Rn, bbox_2d, gợi ý tiếng Việt]
     F --> G[Một generation Qwen3.5]
-    G --> H[Kiểm tra JSON, ID, trạng thái, tương tác]
+    G --> H[Kiểm tra JSON, đổi R về ID thật, đối chiếu tên với 6 nhóm]
     H --> I[Caption, objects, relations]
 ```
+
+Quá trình cải tiến v2 trên ảnh hiện trường, gồm phân tích lỗi và kết quả từng vòng, được ghi trong `docs/plans/iteration-1.md` … `iteration-3.md`.
 
 ## Cài đặt
 
@@ -152,4 +155,4 @@ Giới hạn: chỉ đo vật thuộc 80 lớp COCO, chưa chấm độ đúng c
 
 Assets processor/tokenizer đúng revision nằm trong `assets/region-token-processor/`, phục vụ kiểm thử phần mềm. Các kiểm thử native dùng tiny model ngẫu nhiên và fixture output. Nghiệm thu GPU với weights Huihui thật, chất lượng nhận dạng và latency/VRAM vẫn cần thực hiện trên máy có checkpoint.
 
-Kiểm chứng ngày 02/12/2026 gồm 96 kiểm thử qua, lint qua, package cài editable thành công, CLI và cú pháp Bash qua. Bộ kiểm thử bao gồm pipeline ảnh với model thay thế, hậu xử lý OWLv2 thật, ánh xạ bbox, native tensor injection/MRoPE, JSON, chọn vùng, profile v2 (prompt chia nhỏ, NMS, fusion, crop qua processor thật với tiny model), API web, script thử tọa độ và bộ đánh giá.
+Kiểm chứng ngày 02/12/2026 gồm 106 kiểm thử qua, lint qua, package cài editable thành công, CLI và cú pháp Bash qua. Bộ kiểm thử bao gồm pipeline ảnh với model thay thế, hậu xử lý OWLv2 thật, ánh xạ bbox, native tensor injection/MRoPE, JSON, chọn vùng, profile v2 (prompt chia nhỏ, NMS, fusion, crop qua processor thật với tiny model), API web, script thử tọa độ và bộ đánh giá.

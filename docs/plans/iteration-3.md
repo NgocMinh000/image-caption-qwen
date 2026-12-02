@@ -66,3 +66,53 @@ Khi được đưa tên gợi ý bằng tiếng Việt, model chép luôn tên �
   - số người bị loại;
   - số box trùng;
   - số tương tác đúng và sai.
+
+## Kết quả vòng 3 (`eval-runs/field-iter3`)
+
+Thử trên 5 ảnh với seed 3: busstop-2, cafe-1, classroom-3, cyclist-3, farmer-1. Kết quả tệ đi rõ rệt:
+
+- **3/5 ảnh lỗi.** cafe-1 và cyclist-3 dùng hết 3.072 token (`final_budget`). classroom-3 bị `objects phải là danh sách`.
+- **Nguyên nhân 1 — `relations` đặt trước `objects`.** Ví dụ trong JSON mẫu dùng `R1 → R2`, và model chép thành chuỗi R1→R2→R3… kéo tới R48 hay R53, không dừng.
+- **Nguyên nhân 2 — bỏ gợi ý của detector.**
+  - busstop-2: 9 object cùng một mô tả "Người đi bộ ngang qua đường…"; 2 ô tô và 2 túi bị gọi là "người".
+  - farmer-1: model gọi theo bộ phận cơ thể ("tay", "thân trên", "cổ") và bỏ trường `status`, nên cả 10 object thành `uncertain`.
+  - Model 2B cần gợi ý để bám đúng từng vùng.
+
+## Bản gộp cuối (`eval-runs/field-iter3-final`)
+
+Không mở vòng thứ tư. Tôi gộp những gì đã chứng minh có ích:
+
+- **Giữ prompt của vòng 2:** có gợi ý tiếng Việt cộng nhãn gốc, `relations` đặt sau `objects`, ví dụ JSON không ghi ID cụ thể. Prompt có thêm câu "nếu khác gợi ý thì ghi tên đúng" và giới hạn tối đa 6 tương tác.
+- **Bỏ trường `group` do model chọn** (vòng 2).
+- **Giữ các bước kiểm tra cố định của vòng 3:**
+  - `naming.decide` đổi trạng thái theo tên model ghi. Tên là nhãn khác trong catalog thì `corrected` và đổi `category`. Tên là vật ngoài 6 nhóm thì `rejected`. Tên không xác định được thì giữ trạng thái model trả và ghi repair.
+  - Người trong gương hoặc ảnh in bị `rejected`.
+  - Người không bị giới hạn số box theo nhãn.
+  - Nhãn ghép của DINO được gộp về họ nhãn đúng.
+
+Chạy lại đúng 5 ảnh seed 3, xem ảnh có vẽ box:
+
+| | Vòng 3 | Bản gộp cuối |
+|---|---|---|
+| Ảnh chạy xong | 2/5 | 5/5 |
+| Thời gian mỗi ảnh | 45–128 s | 41–50 s |
+| Người được kiểm chứng (busstop-2, classroom-3) | – | 6 + 9 (vòng 1: 5 + 6) |
+| Box trùng do nhãn ghép (cyclist-3) | – | 0 (vòng 2: 1) |
+| Ảnh lệch mô tả cục bộ | busstop-2 (nặng) | cafe-1: 4 object ở cụm vật chồng nhau |
+| Ảnh có tương tác | 2 (chuỗi vô nghĩa) | 0 |
+
+Ví dụ từ ảnh:
+
+- classroom-3: 9 em học sinh, 2 bàn, 1 quyển sách đều đúng box và đúng tên.
+- busstop-2: 7 người, ba lô, 2 túi và 2 ô tô đều đúng; mô tả túi có chữ "TAYLORS" đúng với ảnh.
+
+## Lỗi còn lại sau 3 vòng
+
+1. **Chép gợi ý làm tên dù mô tả nói khác.**
+   - farmer-1: cái cuốc có tên "dùi cui điện" nhưng mô tả viết "cái cuốc điện…"; caption cũng thành "cuốc điện".
+   - cyclist-3: tên "chân váy" nhưng mô tả viết "Quần short màu kem".
+
+   Hướng sửa tiếp: cho `naming.resolve` đọc cả cụm danh từ đầu của `description_vi`. Khi mô tả chỉ ra một nhãn khác họ, đặt `corrected`.
+2. **Lệch cục bộ khi model bỏ một mục.** cafe-1 có `invalid_object_to_uncertain:R2,R9` kèm một ID lạ, và các mục sau trượt đi một vị trí. Hướng sửa tiếp: kiểm tra số mục so với số vùng. Khi thiếu hoặc thừa mục, chạy lại riêng các vùng bị lệch với ít vùng hơn mỗi lượt.
+3. **Không ghi tương tác.** Đặt sau `objects` thì model bỏ qua; đặt trước thì sinh chuỗi vô nghĩa. Hướng sửa tiếp: sinh tương tác bằng một lượt riêng ngắn, chỉ với người và các vật quanh người.
+4. **Detector vẫn bỏ sót hoặc báo nhầm vật nhỏ** (đốm sáng thành camera, thùng rác thành túi). Một phần đã được lọc nhờ kích thước tối thiểu và trạng thái `rejected`.
