@@ -272,8 +272,16 @@ GROUP_LABELS = {
 }
 
 
+def labels_prompt(labels) -> str:
+    """Grounding DINO's input form: short phrases separated by periods."""
+    return ". ".join(labels) + "."
+
+
 def group_prompt(group: str) -> str:
-    return ". ".join(GROUP_LABELS[group]) + "."
+    return labels_prompt(GROUP_LABELS[group])
+
+
+LABEL_GROUP = {label: group for group, labels in GROUP_LABELS.items() for label in labels}
 
 
 # Labels that can name the same physical object (hypernym/hyponym or look-alikes the

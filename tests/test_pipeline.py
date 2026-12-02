@@ -20,7 +20,7 @@ class Detector:
     def load(self):
         self.events.append("load-detectors")
 
-    def detect(self, source, image, group, thresholds, on_forward):
+    def detect(self, source, image, group, thresholds, on_forward, labels=None):
         on_forward("started")
         if self.fail:
             raise ValueError("detector failed")
@@ -70,7 +70,12 @@ def image(tmp_path):
 def test_image_entry_point_unloads_before_caption_and_reuses_frozen_detection(image, tmp_path):
     first = tmp_path / str(uuid.uuid4())
     result = run_image(
-        image, tmp_path, first, detector_factory=Detector, caption_loader=lambda path: Caption()
+        image,
+        tmp_path,
+        first,
+        detector_factory=Detector,
+        caption_loader=lambda path: Caption(),
+        profile="v1",
     )
     assert Detector.events == ["load-detectors", "close-detectors", "parity", "caption"]
     assert result["detection_forwards"] == 12
@@ -84,6 +89,7 @@ def test_image_entry_point_unloads_before_caption_and_reuses_frozen_detection(im
         second,
         detection_path=first / "detection/response.json",
         caption_loader=lambda path: Caption(),
+        profile="v1",
     )
     assert reused["detection_forwards"] == 0
     assert Detector.events == ["parity", "caption"]
@@ -98,7 +104,14 @@ def test_detection_failure_and_empty_results_never_load_qwen(image, tmp_path, mo
         pytest.fail("Qwen should not load")
 
     with pytest.raises(ValueError):
-        run_image(image, tmp_path, output, detector_factory=Detector, caption_loader=forbidden)
+        run_image(
+            image,
+            tmp_path,
+            output,
+            detector_factory=Detector,
+            caption_loader=forbidden,
+            profile="v1",
+        )
     assert Detector.events == ["load-detectors", "close-detectors"]
     assert read(output / "manifest.json")["status"] == "error"
     assert read(output / "response.json")["status"] == "error"

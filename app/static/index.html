@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="vi" data-motion>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Caption lab · thử nghiệm caption ảnh 6 nhóm đối tượng</title>
+  <meta name="description" content="Chạy và so sánh profile caption ảnh: detection 6 nhóm, kiểm chứng bằng Qwen3.5, caption tiếng Việt.">
+  <meta name="theme-color" content="#f4f3ef">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='3' width='26' height='26' rx='7' fill='%230d6b5e'/%3E%3Crect x='9' y='10' width='9' height='8' rx='1.5' fill='none' stroke='white' stroke-width='2.4'/%3E%3Crect x='15' y='15' width='8' height='7' rx='1.5' fill='white'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <a class="skip" href="#main">Bỏ qua tới kết quả</a>
+  <header class="top">
+    <div class="brand">
+      <span class="brand__mark" aria-hidden="true"></span>
+      <span class="brand__name">Caption lab</span>
+      <span class="brand__sub">6 nhóm đối tượng · Qwen3.5</span>
+    </div>
+    <div class="top__status" id="status" role="status" aria-live="polite">
+      <span class="dot" data-state="idle"></span><span id="status-text">Đang kết nối…</span>
+    </div>
+    <a class="link top__docs" href="/api/docs" target="_blank" rel="noopener">API</a>
+  </header>
+
+  <div class="layout">
+    <aside class="side" aria-label="Thiết lập lượt chạy">
+      <form id="run-form" class="panel" novalidate>
+        <section class="block">
+          <h2 class="block__title">Ảnh</h2>
+          <label class="drop" id="drop">
+            <input id="files" type="file" accept="image/jpeg,image/png,image/webp" multiple>
+            <svg class="drop__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="drop__text"><strong>Kéo ảnh vào đây</strong> hoặc bấm để chọn</span>
+            <span class="drop__hint">JPEG, PNG, WebP · dán ảnh bằng Ctrl+V</span>
+          </label>
+          <ul class="thumbs" id="thumbs" aria-label="Ảnh đã chọn"></ul>
+        </section>
+
+        <section class="block">
+          <h2 class="block__title">Profile</h2>
+          <div class="profiles" id="profiles"></div>
+          <p class="note" id="compare-note">Chọn cả hai để so sánh trên cùng ảnh.</p>
+        </section>
+
+        <details class="block tune" id="tune">
+          <summary class="block__title tune__summary">Tinh chỉnh <span class="tune__badge" id="tune-badge" hidden>đã đổi</span></summary>
+          <div class="tune__body">
+            <div class="field">
+              <div class="field__row"><label for="t-threshold">DINO box</label><output id="o-threshold"></output></div>
+              <input type="range" id="t-threshold" min="0.05" max="0.95" step="0.01" data-key="threshold">
+            </div>
+            <div class="field">
+              <div class="field__row"><label for="t-text_threshold">DINO text</label><output id="o-text_threshold"></output></div>
+              <input type="range" id="t-text_threshold" min="0.05" max="0.95" step="0.01" data-key="text_threshold">
+            </div>
+            <div class="field">
+              <div class="field__row"><label for="t-owl_threshold">OWLv2</label><output id="o-owl_threshold"></output></div>
+              <input type="range" id="t-owl_threshold" min="0.01" max="0.95" step="0.01" data-key="owl_threshold">
+            </div>
+            <div class="field field--pair">
+              <div>
+                <label for="t-max_regions">Số vùng tối đa</label>
+                <input type="number" id="t-max_regions" min="1" max="31" data-key="max_regions">
+              </div>
+              <div>
+                <label for="t-seed">Seed</label>
+                <input type="number" id="t-seed" min="0" data-key="seed">
+              </div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="t-thinking" data-key="thinking">
+              <span class="switch__track" aria-hidden="true"></span>
+              <span>Thinking cho v2</span>
+            </label>
+            <p class="note">Áp cho mọi profile đã chọn; v1 luôn bật thinking.</p>
+            <button type="button" class="btn btn--ghost btn--sm" id="reset">Về mặc định profile</button>
+          </div>
+        </details>
+
+        <div class="run">
+          <button type="submit" class="btn btn--primary btn--block" id="run" disabled>Chọn ảnh để chạy</button>
+          <p class="note note--center"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> để chạy</p>
+          <p class="error" id="form-error" role="alert" hidden></p>
+        </div>
+      </form>
+
+      <section class="panel history" aria-labelledby="history-title">
+        <div class="history__head">
+          <h2 class="block__title" id="history-title">Lượt chạy</h2>
+          <span class="history__count" id="history-count"></span>
+        </div>
+        <ul class="jobs" id="jobs"></ul>
+      </section>
+    </aside>
+
+    <main class="main" id="main" tabindex="-1">
+      <section class="empty" id="empty">
+        <h1 class="empty__title">Chạy caption trên ảnh của bạn và so sánh hai profile</h1>
+        <ol class="steps">
+          <li><span>1</span>Thêm một hoặc nhiều ảnh ở cột trái.</li>
+          <li><span>2</span>Chọn v2, v1 hoặc cả hai để so sánh.</li>
+          <li><span>3</span>Bấm chạy, rồi rê chuột lên box hoặc danh sách để đối chiếu từng vật.</li>
+        </ol>
+        <div class="legend" id="legend-groups" aria-label="Sáu nhóm đối tượng"></div>
+      </section>
+
+      <section class="job" id="job" hidden>
+        <div class="job__head">
+          <div>
+            <p class="eyebrow" id="job-meta"></p>
+            <h1 class="job__title" id="job-title"></h1>
+          </div>
+          <div class="tabs" id="job-tabs" role="tablist" aria-label="Profile trong cùng lượt"></div>
+        </div>
+
+        <ol class="stepper" id="stepper" aria-label="Tiến độ"></ol>
+        <div class="alert" id="job-error" role="alert" hidden></div>
+
+        <div class="stage">
+          <div class="viewer">
+            <div class="viewer__bar">
+              <div class="chips" id="group-filter" aria-label="Lọc theo nhóm"></div>
+              <div class="viewer__tools">
+                <label class="check"><input type="checkbox" id="show-labels" checked> Nhãn</label>
+                <label class="check"><input type="checkbox" id="show-hidden"> Vùng bị bỏ</label>
+              </div>
+            </div>
+            <div class="canvas" id="canvas">
+              <img id="photo" alt="Ảnh đã chuẩn hoá của lượt chạy">
+              <div class="boxes" id="boxes"></div>
+            </div>
+          </div>
+
+          <div class="result">
+            <article class="caption-card">
+              <p class="eyebrow">Caption</p>
+              <p class="caption-card__text" id="caption"></p>
+              <div class="counts" id="counts"></div>
+            </article>
+
+            <div class="objects">
+              <div class="objects__head">
+                <h2 class="block__title">Đối tượng</h2>
+                <div class="seg" id="status-filter" role="group" aria-label="Lọc theo trạng thái"></div>
+              </div>
+              <ul class="object-list" id="object-list"></ul>
+            </div>
+
+            <div class="relations" id="relations-wrap">
+              <h2 class="block__title">Tương tác</h2>
+              <ul class="relation-list" id="relations"></ul>
+            </div>
+
+            <details class="tech">
+              <summary class="block__title">Số liệu kỹ thuật</summary>
+              <dl class="metrics" id="metrics"></dl>
+              <div class="timeline" id="timeline" aria-label="Thời gian từng bước"></div>
+              <div class="timeline-legend" id="timeline-legend"></div>
+              <div class="tech__links" id="tech-links"></div>
+              <div class="repairs" id="repairs"></div>
+            </details>
+          </div>
+        </div>
+
+        <section class="compare" id="compare" hidden>
+          <h2 class="block__title">So sánh trong lượt</h2>
+          <div class="compare__grid" id="compare-grid"></div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <div class="drawer" id="drawer" role="dialog" aria-modal="false" aria-labelledby="drawer-title" hidden>
+    <div class="drawer__head">
+      <h2 class="drawer__title" id="drawer-title"></h2>
+      <button type="button" class="icon-btn" id="drawer-close" aria-label="Đóng chi tiết">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <div class="drawer__body" id="drawer-body"></div>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

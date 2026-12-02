@@ -15,16 +15,23 @@ dependencies = [
   "torch==2.6.0",
   "torchvision==0.21.0",
   "transformers @ https://github.com/huggingface/transformers/archive/fd3cf0140de03f7619ac95b5cfed05b711ff9e22.zip",
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.30,<1",
+  "python-multipart>=0.0.20,<1",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "ruff>=0.9,<1"]
+dev = ["pytest>=8,<10", "ruff>=0.9,<1", "httpx>=0.27,<1"]
 
 [project.scripts]
 qwen-region-caption = "app.pipeline:main"
+caption-lab = "app.web:main"
+
+[tool.setuptools.package-data]
+app = ["static/*"]
 
 [tool.setuptools.packages.find]
-include = ["app*", "scripts*"]
+include = ["app*", "scripts*", "evaluation*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -11,3 +11,5 @@ models/
 outputs/
 requirements-region-tokens.runtime.lock.txt
 graphify-out/
+eval-data/
+eval-runs/

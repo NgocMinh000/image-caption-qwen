@@ -77,15 +77,43 @@ def iou(a, b):
     return intersection / union if union > 0 else 0.0
 
 
-def fuse(dino, owl, threshold=0.6):
+def nms(objects, threshold=0.5):
+    """Keep the best box of each overlapping cluster within one concept family.
+
+    Neither detector suppresses its own duplicates here: OWLv2 predicts one box per
+    image patch, and Grounding DINO repeats a box under several phrases.
+    """
+    order = sorted(range(len(objects)), key=lambda i: -objects[i]["score"])
+    kept = []
+    for i in order:
+        family = concept(objects[i]["label"])
+        if all(
+            concept(objects[k]["label"]) != family
+            or iou(objects[k]["bbox_2d"], objects[i]["bbox_2d"]) < threshold
+            for k in kept
+        ):
+            kept.append(i)
+    return [objects[i] for i in sorted(kept)]
+
+
+def fuse(dino, owl, threshold=0.6, weighted=False):
+    """Pair DINO and OWLv2 boxes of the same concept one to one by IoU.
+
+    weighted=False (v1): the pair keeps DINO's box and score.
+    weighted=True (v2): labels match by concept family, the pair's box is the
+    score-weighted mean of both, and its score 1-(1-a)(1-b) rewards agreement.
+    """
     pairs = []
     for i, a in enumerate(dino):
         for j, b in enumerate(owl):
-            same_concept = (
-                a["concept_id"] == b["concept_id"]
-                if "concept_id" in a and "concept_id" in b
-                else canonical(a["label"]) == canonical(b["label"])
-            )
+            if weighted:
+                same_concept = concept(a["label"]) == concept(b["label"])
+            else:
+                same_concept = (
+                    a["concept_id"] == b["concept_id"]
+                    if "concept_id" in a and "concept_id" in b
+                    else canonical(a["label"]) == canonical(b["label"])
+                )
             if a["category"] == b["category"] and same_concept:
                 overlap = iou(a["bbox_2d"], b["bbox_2d"])
                 if overlap >= threshold:
@@ -98,6 +126,14 @@ def fuse(dino, owl, threshold=0.6):
         matched_dino.add(i)
         matched_owl.add(j)
         objects[i]["sources"].extend(copy.deepcopy(owl[j]["sources"]))
+        if weighted:
+            a, b = dino[i]["score"], owl[j]["score"]
+            objects[i]["bbox_2d"] = [
+                (x * a + y * b) / (a + b)
+                for x, y in zip(dino[i]["bbox_2d"], owl[j]["bbox_2d"], strict=True)
+            ]
+            objects[i]["score"] = 1 - (1 - a) * (1 - b)
+            objects[i]["score_source"] = "fused"
         history.append(
             {
                 "dino_id": dino[i]["id"],

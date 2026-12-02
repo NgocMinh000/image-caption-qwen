@@ -92,8 +92,14 @@ class GroundingBackend:
         except (RuntimeError, ValueError) as exc:
             logging.getLogger("grounding").exception("Grounding DINO suy luận thất bại")
             raise CaptionError("grounding_inference_failed") from exc
+        boxes = result["boxes"].detach().cpu().tolist()
+        labels = list(result["text_labels"])
+        if not boxes and labels == [""]:
+            # The pinned post-processing returns one empty label when nothing passes the
+            # thresholds; short v2 prompts hit this on most forwards.
+            labels = []
         return {
-            "boxes": result["boxes"].detach().cpu().tolist(),
+            "boxes": boxes,
             "scores": result["scores"].detach().cpu().tolist(),
-            "text_labels": list(result["text_labels"]),
+            "text_labels": labels,
         }

@@ -55,7 +55,7 @@ class CrowdDetector:
     def close(self):
         pass
 
-    def detect(self, source, image, group, thresholds, on_forward):
+    def detect(self, source, image, group, thresholds, on_forward, labels=None):
         on_forward("started")
         on_forward("completed")
         if group != "person" or source != "dino":
@@ -119,6 +119,7 @@ def run_image_with(path, root, backend):
         root / str(uuid.uuid4()),
         detector_factory=CrowdDetector,
         caption_loader=lambda _: backend,
+        profile="v1",
     )
 
 

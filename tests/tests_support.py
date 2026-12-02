@@ -11,7 +11,7 @@ class EchoDetector:
     def close(self):
         pass
 
-    def detect(self, source, image, group, thresholds, on_forward):
+    def detect(self, source, image, group, thresholds, on_forward, labels=None):
         on_forward("started")
         on_forward("completed")
         if group != "person" or source != "dino":
@@ -33,8 +33,15 @@ class ParityCaption:
         self.parity_verified = True
         return {"native_inputs_equal": True, "argmax_equal": True}
 
+    def caption_crops(self, image, rows, attempt, config, on_event=None):
+        self.crop_calls = getattr(self, "crop_calls", 0) + 1
+        return self.answer(rows)
+
     def caption(self, image, rows, attempt):
         assert self.parity_verified
+        return self.answer(rows)
+
+    def answer(self, rows):
         return {
             "caption": "Người.",
             "relations": [],

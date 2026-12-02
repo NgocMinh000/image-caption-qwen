@@ -9,11 +9,12 @@ from app.caption import CaptionSettings, prepare_image
 from app.detection import DetectionBackend, detect_image
 from app.grounded_prompt import evidence
 from app.grounded_scene_images import decode, png_bytes
+from app.profiles import DEFAULT_PROFILE, PROFILES, resolve
 from app.region_token_backend import ensure_parity, load_runtime
 from app.selection import SELECTION_VERSION, merge_objects, select_regions
 from app.storage import read, save
 
-DEFAULT_THRESHOLDS = {"threshold": 0.5, "text_threshold": 0.4, "owl_threshold": 0.4}
+DEFAULT_THRESHOLDS = PROFILES["v1"]["detection"]["thresholds"]
 
 
 def run_image(
@@ -26,7 +27,21 @@ def run_image(
     recheck_parity=False,
     detector_factory=DetectionBackend,
     caption_loader=load_runtime,
+    profile=DEFAULT_PROFILE,
+    overrides=None,
+    on_event=None,
 ):
+    """One image through one profile (app/profiles.py); every step archived in `output`.
+
+    on_event(stage, **details) reports progress: normalize, detect, select,
+    load_caption, encode, generate, validate, done.
+    """
+    config = profile if isinstance(profile, dict) else resolve(profile, overrides)
+
+    def emit(stage, **details):
+        if on_event:
+            on_event(stage, **details)
+
     image_path, models_root, output = Path(image_path), Path(models_root), Path(output)
     output.mkdir(parents=True, exist_ok=False)
     started = time.perf_counter()
@@ -35,10 +50,12 @@ def run_image(
         "run_id": run_id,
         "status": "running",
         "original_image": "original" + image_path.suffix,
+        "profile": config["name"],
     }
     save(output / "manifest.json", manifest)
     progress = {}
     try:
+        emit("normalize")
         data = image_path.read_bytes()
         (output / manifest["original_image"]).write_bytes(data)
         url, metadata = prepare_image(data, CaptionSettings(_env_file=None))
@@ -46,14 +63,15 @@ def run_image(
         image = decode(url)
         # Same bytes as normalized_sha256; a second PNG encode of a 50 MP image takes seconds.
         (output / "normalized.png").write_bytes(png_bytes(url))
+        emit("detect")
         if detection_path is None:
             detector = detector_factory(models_root)
             try:
                 detector.load()
-                source = detect_image(image, metadata, detector, DEFAULT_THRESHOLDS, progress)
+                source = detect_image(image, metadata, detector, config["detection"], progress)
             finally:
                 detector.close()
-            new_forwards = 12
+            new_forwards = source["detection_forwards"]
         else:
             body = read(detection_path)
             source = body["result"]
@@ -68,30 +86,47 @@ def run_image(
         if detect_only:
             manifest.update(status="ok", operation="detect")
             save(output / "manifest.json", manifest)
+            emit("done")
             return source
-        if not source["objects"]:
+        visual = config["caption"]["visual"]
+        if not source["objects"] and visual == "region_tokens":
             raise ValueError("No detector objects to caption")
         # Bound the region count before loading Qwen; skipped IDs stay in the result.
-        selected, skipped = select_regions(source["objects"])
-        rows = evidence(selected, image.width, image.height)
-        backend = caption_loader(models_root / "Huihui-Qwen3.5-2B-abliterated")
-        parity = ensure_parity(
-            backend, image, output.parent / ".parity-cache", run_id, recheck=recheck_parity
+        emit("select", objects=len(source["objects"]))
+        selected, skipped = select_regions(
+            source["objects"], limit=config["selection"]["max_regions"]
         )
-        save(output / "native-parity.json", parity)
+        rows = evidence(selected, image.width, image.height)
+        emit("load_caption")
+        backend = caption_loader(models_root / "Huihui-Qwen3.5-2B-abliterated")
         attempt = output / "caption" / str(uuid.uuid4())
         attempt.mkdir(parents=True)
         save(
             attempt / "frozen-source.json",
-            {"detection": source, "selection": SELECTION_VERSION, "skipped": skipped},
+            {
+                "detection": source,
+                "selection": SELECTION_VERSION,
+                "skipped": skipped,
+                "profile": config,
+            },
         )
-        result = backend.caption(image, rows, attempt)
+        emit("encode", regions=len(rows))
+        if visual == "region_tokens":
+            parity = ensure_parity(
+                backend, image, output.parent / ".parity-cache", run_id, recheck=recheck_parity
+            )
+            save(output / "native-parity.json", parity)
+            emit("generate", regions=len(rows))
+            result = backend.caption(image, rows, attempt)
+        else:
+            result = backend.caption_crops(image, rows, attempt, config["caption"], emit)
         skipped += result.pop("skipped_regions", [])
         result["objects"] = merge_objects(source["objects"], result["objects"], skipped)
         result.update(
             region_selection={"version": SELECTION_VERSION, "skipped": skipped},
             image=metadata,
-            caption_mode="region-tokens",
+            caption_mode=visual,
+            profile=config,
             detection_forwards=new_forwards,
             checkpoint=backend.manifest["checkpoint"],
             archive={"run_id": run_id, "attempt_id": attempt.name},
@@ -102,6 +137,7 @@ def run_image(
         save(output / "response.json", response)
         manifest.update(status="ok", operation="caption")
         save(output / "manifest.json", manifest)
+        emit("done")
         return result
     except BaseException as exc:
         error = {
@@ -131,6 +167,7 @@ def main():
     parser.add_argument(
         "--detection", type=Path, help="Reuse a detection/response.json for this image"
     )
+    parser.add_argument("--profile", choices=sorted(PROFILES), default=DEFAULT_PROFILE)
     parser.add_argument(
         "--recheck-parity",
         action="store_true",
@@ -144,5 +181,6 @@ def main():
         detection_path=args.detection,
         detect_only=args.operation == "detect",
         recheck_parity=args.recheck_parity,
+        profile=args.profile,
     )
     print(json.dumps(result, ensure_ascii=False))

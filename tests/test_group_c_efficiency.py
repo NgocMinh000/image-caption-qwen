@@ -23,6 +23,7 @@ def run(image, root, backend, **kwargs):
         output,
         detector_factory=EchoDetector,
         caption_loader=lambda _: backend,
+        profile="v1",
         **kwargs,
     )
     return output

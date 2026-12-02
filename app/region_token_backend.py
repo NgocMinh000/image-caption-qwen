@@ -5,6 +5,7 @@ import importlib.metadata
 import inspect
 import json
 import time
+import warnings
 from pathlib import Path
 
 from app.region_tokens import (
@@ -180,6 +181,28 @@ def budget_controls(
             return self.reason is not None
 
     return EndThinking(), FinalLimit()
+
+
+CONTEXT_TOKENS = 16384
+
+
+def answer_limit(prefix_length, final_budget, check_every=8):
+    """Non-thinking stop: the answer budget, or a repeating tail (a loop never ends)."""
+    from transformers import StoppingCriteria
+
+    class AnswerLimit(StoppingCriteria):
+        reason = None
+
+        def __call__(self, input_ids, scores, **kwargs):
+            generated = input_ids[0, prefix_length:]
+            count = generated.numel()
+            if count >= final_budget:
+                self.reason = "final_budget"
+            elif count and count % check_every == 0 and repeating_tail(generated.tolist()):
+                self.reason = "final_repetition"
+            return self.reason is not None
+
+    return AnswerLimit()
 
 
 def configure_stop_tokens(model, tokenizer):
@@ -542,5 +565,154 @@ class RegionTokenBackend:
             "budget": {"input_tokens": length},
             "qwen_generations": 1,
             "visual_blocks": metadata,
+            "skipped_regions": skipped,
+        }
+
+    def caption_crops(self, image, rows, directory, config, on_event=None):
+        """v2: overview + re-encoded crops through the native processor, one generation.
+
+        `config` is a profile's "caption" section. Crops shrink toward
+        crop_min_tokens, then the lowest-score regions drop, until prompt + output fit.
+        """
+        import torch
+        from transformers import LogitsProcessorList, StoppingCriteriaList
+
+        from app import crops
+        from app.grounded_prompt import SYSTEM_PROMPT
+        from app.grounded_scene import validate_scene
+
+        directory = Path(directory)
+        tick = time.perf_counter()
+        emit = on_event or (lambda *a, **k: None)
+        if self.device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(self.device)
+        thinking = bool(config.get("thinking"))
+        max_new = int(config.get("max_new_tokens", 3072))
+        active = list(range(len(rows)))
+        lowest_first = sorted(active, key=lambda i: (rows[i].get("score") or 0.0, -i))
+        max_tokens, skipped = int(config["crop_max_tokens"]), []
+        while True:
+            selected = [rows[i] for i in active]
+            images, layout = crops.prepare(
+                image, selected, config["crop_padding"], config["crop_min_tokens"], max_tokens
+            )
+            chat = crops.messages(selected, layout["regions"], SYSTEM_PROMPT)
+            text = self.processor.apply_chat_template(
+                chat, tokenize=False, add_generation_prompt=True, enable_thinking=thinking
+            )
+            largest = max(w * h for w, h in (im.size for im in images))
+            with warnings.catch_warnings():
+                # Images are already sized to their grids; open the bounds so the processor
+                # keeps them. The pinned commit honours only these per-call keywords (a
+                # `size` dict is ignored); the grid check below fails closed if that changes.
+                warnings.simplefilter("ignore", FutureWarning)
+                inputs = self.processor(
+                    text=[text],
+                    images=images,
+                    return_tensors="pt",
+                    min_pixels=crops.FACTOR**2,
+                    max_pixels=largest,
+                )
+            length = inputs["input_ids"].shape[1]
+            if length + max_new <= CONTEXT_TOKENS:
+                break
+            if max_tokens > config["crop_min_tokens"]:
+                max_tokens = max(config["crop_min_tokens"], max_tokens // 2)
+            elif active:
+                drop = next(i for i in lowest_first if i in active)
+                active.remove(drop)
+                skipped.append({"id": rows[drop]["id"], "reason": "context_budget"})
+            else:
+                raise ValueError("grounded_context_budget_exceeded")
+        p = self.processor.image_processor.patch_size
+        expected = [[1, im.size[1] // p, im.size[0] // p] for im in images]
+        if inputs["image_grid_thw"].tolist() != expected:
+            raise ValueError("Processor resized prepared crops; grid differs from plan")
+        rows = selected
+        (directory / "crops").mkdir(parents=True, exist_ok=True)
+        for region, crop in zip(layout["regions"], images[1:], strict=True):
+            crop.save(directory / "crops" / f"{region['id']}.jpg", quality=90)
+        layout.update(
+            version=crops.CROPS_VERSION,
+            crop_max_tokens=max_tokens,
+            input_tokens=length,
+            thinking=thinking,
+        )
+        (directory / "multimodal.json").write_text(
+            json.dumps(layout, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        emit("generate", tokens=length, regions=len(rows))
+        inputs = self.move(inputs)
+        sampling = config.get("sampling")
+        options = {"do_sample": False}
+        if sampling:
+            options = {"do_sample": True, **sampling}
+            seed = int(config.get("seed", 0))
+            torch.manual_seed(seed)
+            if self.device.type == "cuda":
+                torch.cuda.manual_seed_all(seed)
+        if thinking:
+            control, stopping = budget_controls(self.processor.tokenizer, length)
+            processors = LogitsProcessorList([control])
+        else:
+            control, stopping = None, answer_limit(length, max_new)
+            processors = LogitsProcessorList()
+        self.model.model.rope_deltas = None
+        synchronize(self.device)
+        generation_started = time.perf_counter()
+        with torch.inference_mode():
+            sequences = self.model.generate(
+                **inputs,
+                max_new_tokens=max_new + (2048 if thinking else 0),
+                use_cache=True,
+                logits_processor=processors,
+                stopping_criteria=StoppingCriteriaList([stopping]),
+                **options,
+            )
+        synchronize(self.device)
+        generation_ms = (time.perf_counter() - generation_started) * 1000
+        output_ids = sequences[0, length:].detach().cpu()
+        raw = self.processor.tokenizer.decode(output_ids, skip_special_tokens=False)
+        (directory / "raw-output.txt").write_text(raw, encoding="utf-8")
+        stats = {
+            "generation_ms": generation_ms,
+            "tokens_per_second": len(output_ids) / max(generation_ms / 1000, 1e-9),
+            "total_ms": (time.perf_counter() - tick) * 1000,
+            "cuda_peak_allocated_bytes": torch.cuda.max_memory_allocated(self.device)
+            if self.device.type == "cuda"
+            else None,
+        }
+        (directory / "inference.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
+        eos = self.model.generation_config.eos_token_id
+        eos = eos if isinstance(eos, list) else [eos]
+        if not output_ids.numel() or int(output_ids[-1]) not in eos:
+            raise ValueError(f"incomplete_generation: {stopping.reason or 'max_new_tokens'}")
+        close = self.processor.tokenizer.encode("</think>", add_special_tokens=False)[0]
+        ends = (output_ids == close).nonzero()
+        boundary = int(ends[0, 0]) + 1 if ends.numel() else 0
+        reasoning = self.processor.tokenizer.decode(output_ids[:boundary], skip_special_tokens=True)
+        final = self.processor.tokenizer.decode(
+            output_ids[boundary:], skip_special_tokens=True
+        ).strip()
+        (directory / "final-output.txt").write_text(final, encoding="utf-8")
+        if reasoning.strip():
+            (directory / "reasoning.txt").write_text(reasoning, encoding="utf-8")
+        emit("validate")
+        result = validate_scene(final, [row["id"] for row in rows])
+        if not result["caption"]:
+            from app.caption import CaptionError
+
+            raise CaptionError("invalid_scene_output", message="Thiếu caption")
+        return {
+            **result,
+            "usage": {
+                "prompt_tokens": length,
+                "completion_tokens": len(output_ids),
+                "reasoning_tokens": boundary,
+                "thinking_stop": getattr(control, "reason", None),
+            },
+            "timing": stats,
+            "visual_blocks": layout,
+            "qwen_generations": 1,
             "skipped_regions": skipped,
         }
