@@ -1,9 +1,10 @@
 """Detector result normalization and cross-detector fusion."""
 
 import copy
+import re
 
 from app.grounding import validate_raw
-from app.grounding_catalog import CATEGORY_COLORS, CONCEPT_FAMILIES
+from app.grounding_catalog import CATEGORY_COLORS, CONCEPT_FAMILIES, GROUP_LABELS
 
 ALIASES = {
     "cell phone": "phone",
@@ -23,9 +24,28 @@ def canonical(label):
 FAMILY_OF = {label: family for family, labels in CONCEPT_FAMILIES.items() for label in labels}
 
 
+CATALOG = sorted(
+    {canonical(x) for labels in GROUP_LABELS.values() for x in labels}, key=len, reverse=True
+)
+
+
+def catalog_label(name):
+    """The longest catalog label inside a merged Grounding DINO phrase.
+
+    DINO joins adjacent prompt phrases ("bicycle bicycle", "knife kitchen knife");
+    without this each merged phrase was a family of its own and escaped dedup.
+    """
+    for label in CATALOG:
+        if re.search(rf"(?<!\w){re.escape(label)}(?!\w)", name):
+            return label
+    return name
+
+
 def concept(label):
     """Near-synonym family of a detector label; unknown labels are their own family."""
     name = canonical(label)
+    if name not in FAMILY_OF and name not in CATALOG:
+        name = catalog_label(name)
     return FAMILY_OF.get(name, name)
 
 

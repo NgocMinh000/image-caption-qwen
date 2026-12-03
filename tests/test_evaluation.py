@@ -120,10 +120,22 @@ def test_coco_subset_is_seeded_and_converts_boxes():
             {"id": n, "file_name": f"{n:012d}.jpg", "width": 64, "height": 48} for n in range(5)
         ],
         "annotations": [
-            {"id": 7, "image_id": 2, "category_id": 18, "bbox": [1, 2, 10, 20], "area": 150,
-             "iscrowd": 0},
-            {"id": 8, "image_id": 2, "category_id": 1, "bbox": [0, 0, 0, 5], "area": 0,
-             "iscrowd": 0},
+            {
+                "id": 7,
+                "image_id": 2,
+                "category_id": 18,
+                "bbox": [1, 2, 10, 20],
+                "area": 150,
+                "iscrowd": 0,
+            },
+            {
+                "id": 8,
+                "image_id": 2,
+                "category_id": 1,
+                "bbox": [0, 0, 0, 5],
+                "area": 0,
+                "iscrowd": 0,
+            },
         ],
     }
     captions = {"annotations": [{"image_id": 2, "caption": " A dog. "}]}

@@ -139,8 +139,13 @@ def test_messages_carry_positions_and_one_image_per_region():
     chat = crops.messages(rows, layout["regions"], "system")
     parts = chat[1]["content"]
     assert sum(p["type"] == "image" for p in parts) == len(images) == 3
-    assert "bbox_2d [0, 0, 333, 500]" in parts[2]["text"]
-    assert "obj-0, obj-1" in parts[-1]["text"]
+    assert parts[2]["text"].startswith("Vùng R1: bbox_2d [0, 0, 333, 500]")
+    assert parts[2]["text"].endswith('detector gợi ý "bag" (bag).')  # not in the catalog
+    assert "obj-" not in json.dumps(chat, ensure_ascii=False)  # archive IDs never shown
+    assert "R1, R2" in parts[-1]["text"]
+    tail = parts[-1]["text"]
+    assert tail.index('"objects"') < tail.index('"relations"')  # relations last
+    assert '"subject_id": "R1"' not in tail  # no concrete chain to copy
     empty = crops.messages([], [], "system")[1]["content"]
     assert sum(p["type"] == "image" for p in empty) == 1
 
@@ -166,18 +171,18 @@ def test_caption_crops_through_the_native_processor(tmp_path, monkeypatch):
         "caption": "Một chiếc túi.",
         "objects": [
             {
-                "id": "obj-0",
+                "id": "R1",
                 "name_vi": "Túi",
                 "description_vi": "Trắng.",
                 "status": "confirmed",
                 "duplicate_of": None,
             },
             {
-                "id": "obj-1",
+                "id": "R2",
                 "name_vi": "Túi",
-                "description_vi": "Mờ.",
-                "status": "uncertain",
-                "duplicate_of": None,
+                "description_vi": "Trùng.",
+                "status": "duplicate",
+                "duplicate_of": "R1",
             },
         ],
         "relations": [],
@@ -206,7 +211,11 @@ def test_caption_crops_through_the_native_processor(tmp_path, monkeypatch):
     config = {**PROFILES["v2"]["caption"], "crop_min_tokens": 4, "crop_max_tokens": 16}
     result = backend.caption_crops(Image.new("RGB", (96, 64), "white"), rows, tmp_path, config)
     assert result["caption"] == "Một chiếc túi."
-    assert [o["status"] for o in result["objects"]] == ["confirmed", "uncertain"]
+    assert [(o["id"], o["status"], o["duplicate_of"]) for o in result["objects"]] == [
+        ("obj-0", "confirmed", None),
+        ("obj-1", "duplicate", "obj-0"),
+    ]
+    assert result["visual_blocks"]["local_ids"] == {"R1": "obj-0", "R2": "obj-1"}
     grids = calls[0]["image_grid_thw"].tolist()
     regions = result["visual_blocks"]["regions"]
     assert len(grids) == 3 and [g[2] * 16 for g in grids[1:]] == [
@@ -339,3 +348,200 @@ def test_dino_empty_result_has_no_phantom_label():
     backend.model = lambda **kwargs: None
     raw = backend.detect(Image.new("RGB", (8, 8)), "car.", 0.3, 0.25)
     assert raw == {"boxes": [], "scores": [], "text_labels": []}
+
+
+def test_selection_drops_specks_and_weighs_area():
+    from app.selection import select_regions
+
+    objects = [
+        {"id": "speck", "label": "security camera", "bbox_2d": [0, 0, 9, 7], "score": 0.9},
+        {"id": "small", "label": "cup", "bbox_2d": [0, 0, 30, 30], "score": 0.8},
+        {"id": "large", "label": "person", "bbox_2d": [100, 100, 600, 900], "score": 0.5},
+    ]
+    kept, skipped = select_regions(
+        objects,
+        limit=1,
+        image_size=(1000, 1000),
+        min_side=20,
+        min_area=0.0005,
+        rank_by_area=True,
+    )
+    assert [o["id"] for o in kept] == ["large"]
+    assert {s["id"]: s["reason"] for s in skipped} == {
+        "speck": "too_small",
+        "small": "region_limit",
+    }
+
+
+def test_caption_prefix_is_stripped_and_recorded():
+    from app.grounded_scene import validate_scene
+
+    raw = json.dumps({"caption": "Ảnh 1: một người đi xe đạp.", "objects": [], "relations": []})
+    result = validate_scene(raw, [])
+    assert result["caption"] == "Một người đi xe đạp."
+    assert "stripped_caption_prefix" in result["repairs"]
+
+
+def test_cjk_tokens_are_found_and_blocked(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import torch
+    from transformers import AutoTokenizer
+
+    from app.region_token_backend import BlockTokens, cjk_token_ids
+
+    assets = Path(__file__).parents[1] / "assets/region-token-processor"
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    tokenizer = AutoTokenizer.from_pretrained(assets, local_files_only=True)
+    blocked = set(cjk_token_ids(tokenizer))
+    han = tokenizer.encode("格子", add_special_tokens=False)
+    viet = tokenizer.encode("áo sơ mi kẻ ô", add_special_tokens=False)
+    assert set(han) <= blocked and not set(viet) & blocked
+    assert cjk_token_ids(tokenizer) == sorted(blocked)  # second call reads the cache
+    scores = torch.zeros(1, len(tokenizer))
+    BlockTokens(han)(None, scores)
+    assert torch.isneginf(scores[0, han]).all() and scores[0, viet[0]] == 0
+
+
+def test_every_catalog_label_has_a_vietnamese_name():
+    from app.grounding_catalog import LABEL_VI
+    from app.naming import label_hint
+
+    catalog = {label for labels in GROUP_LABELS.values() for label in labels}
+    assert catalog == set(LABEL_VI)
+    assert label_hint("Helmet") == "mũ bảo hiểm"
+    assert label_hint("knife kitchen knife") == "dao bếp"  # merged DINO phrase
+    assert label_hint("lamp post") == "lamp post"
+
+
+def test_names_resolve_to_catalog_labels_or_outside():
+    from app.naming import resolve
+
+    assert resolve("Áo khoác màu xanh") == ("label", "jacket")
+    assert resolve("cái cuốc") == ("label", "hoe")
+    assert resolve("xe hơi") == ("label", "car")
+    assert resolve("máy ảnh") == ("label", "camera")  # not the 'ảnh' outside term
+    assert resolve("thùng rác xanh") == ("outside", "thùng rác")
+    assert resolve("poster quảng cáo")[0] == "outside"
+    assert resolve("vật lạ") == (None, None)
+
+
+def test_decide_sets_status_from_the_models_own_name():
+    from app.naming import decide
+
+    rows = [
+        {"id": "hoe", "detector_label": "stun gun"},
+        {"id": "bike", "detector_label": "bicycle bicycle"},
+        {"id": "poster", "detector_label": "contract"},
+        {"id": "mirror-man", "detector_label": "person"},
+        {"id": "blob", "detector_label": "handbag"},
+        {"id": "far", "detector_label": "car"},
+    ]
+
+    def obj(identifier, name, description="y", status="confirmed"):
+        return {
+            "id": identifier,
+            "name_vi": name,
+            "description_vi": description,
+            "status": status,
+            "duplicate_of": None,
+        }
+
+    result = {
+        "objects": [
+            obj("hoe", "cái cuốc"),
+            obj("bike", "xe đạp"),
+            obj("poster", "tấm poster"),
+            obj("mirror-man", "người", "Người phản chiếu trong gương."),
+            obj("blob", "vật màu đen"),
+            obj("far", "ô tô", status="uncertain"),
+        ],
+        "relations": [
+            {
+                "subject_id": "mirror-man",
+                "object_id": "bike",
+                "predicate_vi": "đứng cạnh",
+                "status": "uncertain",
+                "evidence_vi": "z",
+            }
+        ],
+        "repairs": [],
+    }
+    decide(result, rows)
+    by_id = {o["id"]: o for o in result["objects"]}
+    hoe = by_id["hoe"]
+    assert (hoe["status"], hoe["category"], hoe["verified_label"]) == (
+        "corrected",
+        "tool_or_weapon_like",
+        "hoe",
+    )
+    assert by_id["bike"]["status"] == "confirmed"  # merged DINO phrase, same family
+    assert by_id["poster"]["status"] == "rejected"
+    assert by_id["mirror-man"]["status"] == "rejected"
+    assert by_id["blob"]["status"] == "confirmed"  # unplaceable name keeps model status
+    assert "unmapped_name:blob" in result["repairs"]
+    assert by_id["far"]["status"] == "uncertain"  # the model's own doubt is kept
+    assert result["relations"] == []
+    assert "named_other_label:hoe:stun gun->hoe" in result["repairs"]
+
+
+def test_merged_dino_phrases_join_their_family():
+    from app.vision_results import concept
+
+    assert concept("bicycle bicycle") == concept("bicycle")
+    assert concept("knife kitchen knife") == concept("knife")
+    assert concept("lamp post") == "lamp post"
+
+
+def test_people_are_exempt_from_the_label_cap():
+    from app.selection import select_regions
+
+    people = [
+        {"id": f"p{i}", "label": "person", "bbox_2d": [i * 100, 0, i * 100 + 80, 300], "score": 0.6}
+        for i in range(6)
+    ]
+    kept, skipped = select_regions(people, limit=12, max_per_label=3, image_size=(1000, 1000))
+    assert len(kept) == 6 and not skipped
+
+
+def test_selection_favours_people_caps_labels_and_merges_nested_boxes():
+    from app.selection import select_regions
+
+    def box(identifier, label, bbox, score):
+        return {"id": identifier, "label": label, "bbox_2d": bbox, "score": score}
+
+    objects = [
+        box("table", "table", [0, 0, 600, 300], 0.8),
+        box("child", "person", [600, 0, 800, 300], 0.6),
+        box("coat", "coat", [0, 300, 400, 700], 0.8),
+        box("helmet-a", "helmet", [700, 700, 770, 740], 0.4),
+        box("helmet-b", "helmet", [700, 700, 770, 775], 0.3),
+        *[box(f"car-{i}", "car", [i * 100, 800, i * 100 + 90, 900], 0.7) for i in range(5)],
+    ]
+    kept, skipped = select_regions(
+        objects,
+        limit=8,
+        iou_threshold=0.5,
+        image_size=(1000, 1000),
+        rank_by_area=True,
+        contain_threshold=0.8,
+        max_per_label=3,
+        person_weight=2.0,
+        apparel_weight=0.5,
+    )
+    reasons = {s["id"]: s["reason"] for s in skipped}
+    kept_ids = {o["id"] for o in kept}
+    assert {"table", "child", "coat"} <= kept_ids
+    # Nested helmets (IoU only ~0.53): one is kept, the other is its duplicate.
+    assert len(kept_ids & {"helmet-a", "helmet-b"}) == 1
+    assert "duplicate_box" in (reasons.get("helmet-a"), reasons.get("helmet-b"))
+    assert sorted(reasons.values()) == ["duplicate_box", "label_limit", "label_limit"]
+
+    from app.selection import priority
+
+    def rank(o):
+        return priority(o, 0, (1000, 1000), 2.0, 0.5)
+
+    child, coat = objects[1], objects[2]
+    assert rank(child) < rank(coat)  # a person outranks a larger, more confident coat
+    assert priority(coat, 0, (1000, 1000)) < priority(child, 0, (1000, 1000))

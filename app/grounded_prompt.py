@@ -50,6 +50,7 @@ def evidence(objects, width, height):
                     round(v / (width if i % 2 == 0 else height) * 100, 4) for i, v in enumerate(box)
                 ],
                 "position_vi": "Vùng " + position + " trong khung ảnh",
+                "category": item.get("category"),
             }
         )
     return rows

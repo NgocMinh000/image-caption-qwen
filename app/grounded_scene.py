@@ -134,7 +134,9 @@ def repair_objects(rows, ids, repairs):
             "status": status,
             "duplicate_of": target,
         }
-    if not found:
+    if not found and ids:
+        # With regions to verify, a reply describing none of them is unusable. With no
+        # regions (v2 on an image without detections) an empty list is the answer.
         raise ValueError("Không có đối tượng hợp lệ nào")
     for identifier in ids:
         if identifier not in found:
@@ -210,6 +212,18 @@ def repair_relations(relations, states, repairs):
     return kept
 
 
+CAPTION_PREFIX = re.compile(r"^(?:(?:ảnh|hình)\s*\d+|toàn cảnh)\s*[:.\-–]\s*", re.I)
+
+
+def strip_caption_prefix(caption, repairs):
+    """Drop a leading "Ảnh 1:" / "Toàn cảnh:" the model copies from the prompt."""
+    cleaned = CAPTION_PREFIX.sub("", caption, count=1)
+    if cleaned != caption:
+        repairs.append("stripped_caption_prefix")
+        cleaned = cleaned[:1].upper() + cleaned[1:]
+    return cleaned
+
+
 def validate_scene(raw, ids):
     """Parse model output; repair local mistakes, fail only when nothing usable remains.
 
@@ -227,7 +241,7 @@ def validate_scene(raw, ids):
             raise ValueError("Thiếu caption hoặc sai kiểu")
         objects = repair_objects(data.get("objects"), list(ids), repairs)
         states = {o["id"]: o["status"] for o in objects}
-        caption = data["caption"].strip()
+        caption = strip_caption_prefix(data["caption"].strip(), repairs)
         if not caption and any(s in {"confirmed", "corrected"} for s in states.values()):
             raise ValueError("Thiếu caption đã kiểm chứng")
         relations = repair_relations(data.get("relations"), states, repairs)

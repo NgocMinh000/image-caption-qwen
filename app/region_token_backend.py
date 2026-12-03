@@ -4,6 +4,7 @@ import hashlib
 import importlib.metadata
 import inspect
 import json
+import re
 import time
 import warnings
 from pathlib import Path
@@ -181,6 +182,51 @@ def budget_controls(
             return self.reason is not None
 
     return EndThinking(), FinalLimit()
+
+
+CJK = re.compile(
+    "[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]"
+)
+
+
+def cjk_token_ids(tokenizer):
+    """Vocabulary IDs whose text holds Chinese, Japanese or Korean characters.
+
+    Qwen drifts into Chinese mid-sentence ("áo sơ mi格子"); the output is Vietnamese
+    only, so these tokens are never needed. Cached per tokenizer file hash.
+    """
+    vocab = tokenizer.get_vocab()
+    key = hashlib.sha256(json.dumps(sorted(vocab.items())).encode()).hexdigest()[:16]
+    cache = Path.home() / ".cache" / "qwen-region-caption" / f"cjk-{key}.json"
+    try:
+        return json.loads(cache.read_text())
+    except (OSError, ValueError):
+        pass
+    ids = sorted(vocab.values())
+    texts = tokenizer.batch_decode([[i] for i in ids])
+    blocked = [i for i, text in zip(ids, texts, strict=True) if CJK.search(text)]
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(blocked))
+    except OSError:
+        pass
+    return blocked
+
+
+class BlockTokens:
+    """Logits processor giving the listed token IDs -inf."""
+
+    def __init__(self, token_ids):
+        self.token_ids = list(token_ids)
+        self.index = None
+
+    def __call__(self, input_ids, scores):
+        import torch
+
+        if self.index is None or self.index.device != scores.device:
+            self.index = torch.tensor(self.token_ids, dtype=torch.long, device=scores.device)
+        scores.index_fill_(1, self.index[self.index < scores.shape[1]], float("-inf"))
+        return scores
 
 
 CONTEXT_TOKENS = 16384
@@ -577,7 +623,7 @@ class RegionTokenBackend:
         import torch
         from transformers import LogitsProcessorList, StoppingCriteriaList
 
-        from app import crops
+        from app import crops, naming
         from app.grounded_prompt import SYSTEM_PROMPT
         from app.grounded_scene import validate_scene
 
@@ -657,6 +703,8 @@ class RegionTokenBackend:
         else:
             control, stopping = None, answer_limit(length, max_new)
             processors = LogitsProcessorList()
+        if config.get("block_cjk"):
+            processors.append(BlockTokens(cjk_token_ids(self.processor.tokenizer)))
         self.model.model.rope_deltas = None
         synchronize(self.device)
         generation_started = time.perf_counter()
@@ -698,7 +746,12 @@ class RegionTokenBackend:
         if reasoning.strip():
             (directory / "reasoning.txt").write_text(reasoning, encoding="utf-8")
         emit("validate")
-        result = validate_scene(final, [row["id"] for row in rows])
+        result = validate_scene(final, crops.local_ids(rows))
+        layout["local_ids"] = crops.to_archive_ids(result, rows)
+        naming.decide(result, rows)
+        (directory / "multimodal.json").write_text(
+            json.dumps(layout, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         if not result["caption"]:
             from app.caption import CaptionError
 

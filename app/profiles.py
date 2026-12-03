@@ -10,9 +10,17 @@ v2 (default)
   Thresholds 0.30 / 0.25 / 0.16 come from the earlier vision-lab sweeps (0.5 / 0.4 /
   0.4 cut recall). Each detector's own duplicates are removed (NMS within a concept
   family) before the two are fused, and fused boxes average their coordinates.
+  Selection: at most 12 regions, at most 3 per label family; boxes under 20 px or
+  0.05% of the image are left out (`too_small`); ranking weighs score by sqrt(relative
+  area), people x2 and worn clothing x0.5; a box with IoU >= 0.5, or 80% inside
+  another box of its family, is a duplicate.
   Caption: every region is cropped from the source image with context and encoded
   again at its own resolution (up to `crop_max_tokens`), so small objects get real
-  detail; each region's position goes into the prompt. Qwen3.5-2B runs non-thinking
+  detail; each region's position goes into the prompt. Regions are named R1..Rn in
+  image order and mapped back to archive IDs; Chinese/Japanese/Korean tokens are
+  blocked during generation. Detector hints are given in Vietnamese; the model picks
+  each region's group, and objects outside the six groups are rejected while a
+  different group moves the object and marks it corrected. Qwen3.5-2B runs non-thinking
   with the sampling its model card recommends, seeded. The caption may describe the
   whole scene; an image without detections still gets a caption.
 
@@ -35,7 +43,17 @@ PROFILES = {
             "fusion_iou": 0.55,
             "thresholds": {"threshold": 0.30, "text_threshold": 0.25, "owl_threshold": 0.16},
         },
-        "selection": {"max_regions": 24},
+        "selection": {
+            "max_regions": 12,
+            "min_side": 20,
+            "min_area": 0.0005,
+            "rank_by_area": True,
+            "contain_threshold": 0.8,
+            "dedup_iou": 0.5,
+            "max_per_label": 3,
+            "person_weight": 2.0,
+            "apparel_weight": 0.5,
+        },
         "caption": {
             "visual": "crops",
             "thinking": False,
@@ -46,6 +64,7 @@ PROFILES = {
             "crop_min_tokens": 64,
             "crop_max_tokens": 256,
             "scope": "scene",
+            "block_cjk": True,
         },
     },
     "v1": {
