@@ -51,13 +51,20 @@ const STAGE = {
   encode: "Mã hoá ảnh",
   generate: "Sinh caption",
   validate: "Kiểm tra JSON",
+  verify: "Kiểm chứng vùng",
+  describe: "Mô tả vùng",
+  relate: "Tương tác",
+  write: "Viết caption",
+  check: "Soát caption",
   done: "Xong",
 };
 const STAGE_COLOR = {
   queued: "#cfccc3", normalize: "#94a3b8", detect: "#0d6b5e", select: "#64748b",
   load_caption: "#a8a29e", encode: "#2563eb", generate: "#b45309", validate: "#15803d",
+  verify: "#2563eb", describe: "#b45309", relate: "#7c3aed", write: "#0e7490", check: "#15803d",
 };
 const PROFILE_DESC = {
+  v3: "Kiểm chứng từng vùng bằng chấm điểm đáp án, mô tả từng vùng, tương tác theo cặp, caption viết sau cùng rồi soát lại.",
   v2: "Prompt ngắn, NMS, crop từng vùng ở độ phân giải riêng, vị trí trong prompt.",
   v1: "Phương pháp gốc: region token cắt từ ảnh toàn cảnh, thinking, greedy.",
 };
@@ -92,6 +99,7 @@ async function init() {
   state.config = await api("/api/config");
   for (const name of Object.keys(state.config.groups)) state.groups.add(name);
   renderProfiles();
+  renderDetectors();
   renderLegend();
   resetTuning();
   bindForm();
@@ -114,6 +122,11 @@ function renderProfiles() {
   }
 }
 
+function renderDetectors() {
+  $("t-detector").replaceChildren(...Object.entries(state.config.detectors).map(([name, title]) =>
+    h("option", { value: name }, title)));
+}
+
 function renderLegend() {
   $("legend-groups").replaceChildren(...Object.values(state.config.groups).map((g) =>
     h("span", { class: "chip" }, h("span", { class: "swatch", style: { background: g.color } }), g.title)));
@@ -124,7 +137,7 @@ const chosenProfiles = () => [...document.querySelectorAll('input[name="profile"
 function resetTuning() {
   const first = chosenProfiles()[0] || state.config.default_profile;
   const p = state.config.profiles[first];
-  const defaults = { ...p.thresholds, max_regions: p.max_regions, seed: p.seed, thinking: p.thinking };
+  const defaults = { ...p.thresholds, max_regions: p.max_regions, seed: p.seed, thinking: p.thinking, detector: p.detector };
   for (const input of document.querySelectorAll("[data-key]")) {
     const key = input.dataset.key;
     if (input.type === "checkbox") input.checked = !!defaults[key];
@@ -140,7 +153,8 @@ function overrides() {
   const values = {};
   for (const key of state.dirty) {
     const input = document.querySelector(`[data-key="${key}"]`);
-    values[key] = input.type === "checkbox" ? input.checked : Number(input.value);
+    values[key] = input.type === "checkbox" ? input.checked
+      : input.tagName === "SELECT" ? input.value : Number(input.value);
   }
   const out = {};
   for (const name of chosenProfiles()) {
@@ -352,7 +366,8 @@ function resultOf(detail) {
 
 function objectsOf(detail) {
   const result = resultOf(detail);
-  if (result) return result.objects || [];
+  // Checked objects, then unchecked detections with their detector group as category.
+  if (result) return [...(result.objects || []), ...(result.candidates || []).map((o) => ({ ...o, category: o.detector_category ?? o.category }))];
   return (detail.detection?.objects || []).map((o) => ({ ...o, status: null }));
 }
 
@@ -405,7 +420,8 @@ function renderStepper() {
   const d = state.detail;
   const times = stageTimes(d);
   const seen = new Map(times.map((t) => [t.stage, t]));
-  const order = state.config.stages.filter((s) => s !== "queued" || d.status === "queued");
+  const stages = state.config.profile_stages?.[d.profile] || state.config.stages;
+  const order = stages.filter((s) => s !== "queued" || d.status === "queued");
   const finalStage = d.status === "ok" ? "done" : d.stage;
   $("stepper").replaceChildren(...order.map((stage) => {
     let status = "todo";
@@ -440,8 +456,11 @@ function renderResult() {
 }
 
 function renderGroupChips(objects) {
+  // A finished result counts only accepted objects per group; detections count every box.
+  const groups = resultOf(state.detail)?.groups;
   const counts = {};
-  for (const o of objects) counts[o.category] = (counts[o.category] || 0) + 1;
+  if (groups) for (const [name, ids] of Object.entries(groups)) counts[name] = ids.length;
+  else for (const o of objects) counts[o.category] = (counts[o.category] || 0) + 1;
   $("group-filter").replaceChildren(...Object.entries(state.config.groups).map(([name, g]) =>
     h("button", {
       type: "button", class: "gchip", "aria-pressed": state.groups.has(name) ? "true" : "false",
@@ -547,7 +566,7 @@ function renderRelations(result) {
     $("relations").replaceChildren(h("li", { class: "note", text: "Không có tương tác được ghi nhận." }));
     return;
   }
-  const byId = Object.fromEntries((result.objects || []).map((o) => [o.id, o]));
+  const byId = Object.fromEntries([...(result.objects || []), ...(result.candidates || [])].map((o) => [o.id, o]));
   const ref = (id) => h("button", {
     type: "button", class: "ref", text: byId[id]?.name_vi || id,
     onmouseenter: () => setFocus(id), onmouseleave: () => setFocus(null), onclick: () => openDrawer(id),
@@ -567,6 +586,7 @@ function renderTech(result) {
     ["Tổng", fmtMs(result?.total_ms)],
     ["Detection", fmtMs(d.detection?.latency_ms)],
     ["Forward detector", fmtNum(d.detection?.forwards)],
+    ["Detector theo chữ", d.detection ? state.config.detectors[d.detection.grounding] || d.detection.grounding : "–"],
     ["Sinh", fmtMs(timing.generation_ms)],
     ["Token vào", fmtNum(usage.prompt_tokens)],
     ["Token ra", fmtNum(usage.completion_tokens)],
@@ -588,12 +608,23 @@ function renderTech(result) {
   const attempt = result?.archive?.attempt_id;
   const file = (path) => `/api/jobs/${d.id}/file?path=${encodeURIComponent(path)}`;
   const links = [["JSON kết quả", file("response.json")], ["JSON detection", file("detection/response.json")]];
-  if (attempt) links.push(["Output thô của Qwen", file(`caption/${attempt}/raw-output.txt`)]);
+  if (attempt) {
+    links.push(result?.caption_mode === "staged"
+      ? ["Nhật ký các lượt gọi Qwen", file(`caption/${attempt}/calls.jsonl`)]
+      : ["Output thô của Qwen", file(`caption/${attempt}/raw-output.txt`)]);
+  }
   $("tech-links").replaceChildren(...links.map(([label, href]) => h("a", { class: "link", href, target: "_blank", rel: "noopener", text: label })));
-  const repairs = result?.repairs || [];
+  const check = result?.caption_check;
+  const repairs = [
+    ...(result?.repairs || []),
+    ...(check?.checks || []).map((c) => `soát caption: “${c.phrase}” P(có)=${c.p_yes.toFixed(2)}`),
+    ...(check?.rewritten ? [`caption viết lại; bản nháp: ${check.draft}`] : []),
+    ...(check?.dropped || []).map((s) => `bỏ câu: ${s}`),
+    ...(check?.read_text_removed || []).map((t) => `bỏ chữ đọc từ ảnh: ${t}`),
+  ];
   $("repairs").replaceChildren(repairs.length
-    ? h("div", {}, h("p", { class: "eyebrow", text: `Sửa JSON (${repairs.length})` }), ...repairs.map((r) => h("div", { text: r })))
-    : h("p", { class: "note", text: result ? "JSON hợp lệ, không phải sửa." : "" }));
+    ? h("div", {}, h("p", { class: "eyebrow", text: `Sửa và soát (${repairs.length})` }), ...repairs.map((r) => h("div", { text: r })))
+    : h("p", { class: "note", text: result ? "Không có gì phải sửa." : "" }));
 }
 
 function renderCompare() {
@@ -621,7 +652,7 @@ function openDrawer(id) {
   const crop = h("canvas", { width: 320, height: 320, "aria-label": "Vùng trên ảnh" });
   drawCrop(crop, o.bbox_2d);
   const attempt = resultOf(d)?.archive?.attempt_id;
-  const isCrops = resultOf(d)?.caption_mode === "crops";
+  const isCrops = ["crops", "staged"].includes(resultOf(d)?.caption_mode);
   const seen = attempt && isCrops
     ? h("figure", {}, h("img", { src: `/api/jobs/${d.id}/file?path=${encodeURIComponent(`caption/${attempt}/crops/${o.id}.jpg`)}`, alt: "Ảnh crop Qwen nhận", onerror: (e) => e.target.closest("figure").remove() }), h("figcaption", { text: "Qwen nhận (đã resize)" }))
     : null;
@@ -635,6 +666,9 @@ function openDrawer(id) {
     ["Nguồn", sources || "–"],
     ["Bbox", h("code", { text: o.bbox_2d.map((v) => Math.round(v)).join(", ") })],
     o.description_vi ? ["Mô tả", o.description_vi] : null,
+    o.verification?.open_name ? ["Tên tự gọi", o.verification.open_name.text] : null,
+    o.verification ? ["Kiểm chứng", [...o.verification.options].sort((a, b) => b.p - a.p).slice(0, 4).map((x) => `${x.text} ${x.p.toFixed(2)}`).join(" · ")] : null,
+    o.verification?.agreement != null ? ["Đồng thuận thứ tự", `${Math.round(o.verification.agreement * 100)}%`] : null,
     o.duplicate_of ? ["Trùng với", o.duplicate_of] : null,
     o.not_captioned ? ["Lý do bỏ", o.not_captioned.reason] : null,
   ].filter(Boolean);

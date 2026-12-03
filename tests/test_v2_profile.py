@@ -247,6 +247,7 @@ def test_v2_pipeline_captions_images_without_detections(tmp_path):
         detector_factory=Empty,
         caption_loader=lambda _: backend,
         on_event=lambda stage, **_: stages.append(stage),
+        profile="v2",
     )
     assert result["objects"] == [] and backend.crop_calls == 1
     assert stages[:3] == ["normalize", "detect", "select"] and stages[-1] == "done"
@@ -278,7 +279,7 @@ def test_web_lab_runs_and_compares_profiles(tmp_path):
     client = TestClient(create_app(engine, tmp_path / "web"))
     assert client.get("/").status_code == 200
     config = client.get("/api/config").json()
-    assert set(config["groups"]) == set(GROUP_LABELS) and config["default_profile"] == "v2"
+    assert set(config["groups"]) == set(GROUP_LABELS) and config["default_profile"] == "v3"
 
     data = io.BytesIO()
     Image.new("RGB", (96, 64), "white").save(data, "PNG")

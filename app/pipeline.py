@@ -1,10 +1,15 @@
-"""Image to detection to bbox-selected embeddings to a single caption generation."""
+"""Image to detection to region selection to captioning, one profile per run.
+
+v1 and v2 caption every region in one generation; v3 (app/staged.py) verifies,
+describes and relates regions one at a time and writes the caption last.
+"""
 
 import json
 import time
 import uuid
 from pathlib import Path
 
+from app import results
 from app.caption import CaptionSettings, prepare_image
 from app.detection import DetectionBackend, detect_image
 from app.grounded_prompt import evidence
@@ -13,6 +18,7 @@ from app.profiles import DEFAULT_PROFILE, PROFILES, resolve
 from app.region_token_backend import ensure_parity, load_runtime
 from app.selection import SELECTION_VERSION, merge_objects, select_regions
 from app.storage import read, save
+from app.vision_registry import DEFAULT_GROUNDING, GROUNDING_MODELS
 
 DEFAULT_THRESHOLDS = PROFILES["v1"]["detection"]["thresholds"]
 
@@ -34,7 +40,8 @@ def run_image(
     """One image through one profile (app/profiles.py); every step archived in `output`.
 
     on_event(stage, **details) reports progress: normalize, detect, select,
-    load_caption, encode, generate, validate, done.
+    load_caption, then encode, generate, validate (v1, v2) or verify, describe,
+    relate, write, check (v3), and done.
     """
     config = profile if isinstance(profile, dict) else resolve(profile, overrides)
 
@@ -65,7 +72,9 @@ def run_image(
         (output / "normalized.png").write_bytes(png_bytes(url))
         emit("detect")
         if detection_path is None:
-            detector = detector_factory(models_root)
+            detector = detector_factory(
+                models_root, grounding=config["detection"].get("grounding", DEFAULT_GROUNDING)
+            )
             try:
                 detector.load()
                 source = detect_image(image, metadata, detector, config["detection"], progress)
@@ -106,6 +115,7 @@ def run_image(
             max_per_label=rules.get("max_per_label"),
             person_weight=rules.get("person_weight", 1.0),
             apparel_weight=rules.get("apparel_weight", 1.0),
+            max_people=rules.get("max_people"),
         )
         rows = evidence(selected, image.width, image.height)
         emit("load_caption")
@@ -121,8 +131,12 @@ def run_image(
                 "profile": config,
             },
         )
-        emit("encode", regions=len(rows))
-        if visual == "region_tokens":
+        if visual == "staged":
+            from app import staged
+
+            result = staged.run(backend, image, rows, attempt, config["caption"], emit)
+        elif visual == "region_tokens":
+            emit("encode", regions=len(rows))
             parity = ensure_parity(
                 backend, image, output.parent / ".parity-cache", run_id, recheck=recheck_parity
             )
@@ -130,10 +144,13 @@ def run_image(
             emit("generate", regions=len(rows))
             result = backend.caption(image, rows, attempt)
         else:
+            emit("encode", regions=len(rows))
             result = backend.caption_crops(image, rows, attempt, config["caption"], emit)
         skipped += result.pop("skipped_regions", [])
-        result["objects"] = merge_objects(source["objects"], result["objects"], skipped)
+        merged = merge_objects(source["objects"], result["objects"], skipped)
+        result["objects"], result["candidates"], result["groups"] = results.split(merged)
         result.update(
+            result_layout=results.RESULT_LAYOUT,
             region_selection={"version": SELECTION_VERSION, "skipped": skipped},
             image=metadata,
             caption_mode=visual,
@@ -180,6 +197,11 @@ def main():
     )
     parser.add_argument("--profile", choices=sorted(PROFILES), default=DEFAULT_PROFILE)
     parser.add_argument(
+        "--detector",
+        choices=GROUNDING_MODELS,
+        help="Grounding checkpoint for the text-prompted branch (default: the profile's)",
+    )
+    parser.add_argument(
         "--recheck-parity",
         action="store_true",
         help="Run the native/precomputed parity audit even if this runtime passed it before",
@@ -193,5 +215,6 @@ def main():
         detect_only=args.operation == "detect",
         recheck_parity=args.recheck_parity,
         profile=args.profile,
+        overrides={"detector": args.detector},
     )
     print(json.dumps(result, ensure_ascii=False))

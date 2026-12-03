@@ -18,7 +18,9 @@ from typing import Annotated
 
 from app.grounding_catalog import CATEGORY_COLORS, GROUP_LABELS
 from app.profiles import DEFAULT_PROFILE, PROFILES, resolve
+from app.results import all_objects
 from app.storage import read, save
+from app.vision_registry import GROUNDING_MODELS, MODELS
 
 STATIC = Path(__file__).parent / "static"
 GROUP_TITLES = {
@@ -38,8 +40,23 @@ STAGES = [
     "encode",
     "generate",
     "validate",
+    "verify",
+    "describe",
+    "relate",
+    "write",
+    "check",
     "done",
 ]
+ONE_PASS = ("encode", "generate", "validate")
+STAGED = ("verify", "describe", "relate", "write", "check")
+
+
+def stages_of(profile):
+    """The stages a profile's jobs go through, in order."""
+    skip = ONE_PASS if PROFILES[profile]["caption"]["visual"] == "staged" else STAGED
+    return [stage for stage in STAGES if stage not in skip]
+
+
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 
 
@@ -143,6 +160,7 @@ class Jobs:
                 "objects": result.get("objects", []),
                 "latency_ms": result.get("latency_ms"),
                 "forwards": result.get("detection_forwards"),
+                "grounding": result.get("grounding", "dino"),
                 "image": result.get("image"),
             }
         return body
@@ -177,7 +195,7 @@ class Jobs:
             result = read(response).get("result", {})
             out["caption"] = result.get("caption")
             statuses = {}
-            for obj in result.get("objects", []):
+            for obj in all_objects(result):
                 statuses[obj.get("status")] = statuses.get(obj.get("status"), 0) + 1
             out["statuses"] = statuses
             out["total_ms"] = result.get("total_ms")
@@ -212,6 +230,7 @@ def create_app(engine, root):
                     "thinking": p["caption"]["thinking"],
                     "visual": p["caption"]["visual"],
                     "seed": p["caption"].get("seed", 0),
+                    "detector": p["detection"]["grounding"],
                 }
                 for name, p in PROFILES.items()
             },
@@ -219,7 +238,9 @@ def create_app(engine, root):
                 g: {"title": GROUP_TITLES[g], "color": CATEGORY_COLORS[g], "labels": len(labels)}
                 for g, labels in GROUP_LABELS.items()
             },
+            "detectors": {name: MODELS[name]["title"] for name in GROUNDING_MODELS},
             "stages": STAGES,
+            "profile_stages": {name: stages_of(name) for name in PROFILES},
             "max_upload_bytes": limits.max_upload_bytes,
         }
 

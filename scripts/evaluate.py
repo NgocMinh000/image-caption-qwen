@@ -10,10 +10,17 @@
         --profile v2 --output eval-runs/v2
     python scripts/evaluate.py run --dataset eval-data/coco-200 --system pipeline \
         --profile v1 --output eval-runs/v1
+    # Detector only, Grounding DINO vs LLMDet behind the same profile (boxes, no Qwen)
+    python scripts/evaluate.py run --dataset eval-data/coco-200 --system detector \
+        --profile v3 --output eval-runs/det-dino
+    python scripts/evaluate.py run --dataset eval-data/coco-200 --system detector \
+        --profile v3 --detector llmdet_tiny --output eval-runs/det-llmdet-tiny
 
     # 3. Score and compare (CPU)
     python scripts/evaluate.py score --dataset eval-data/coco-200 \
         eval-runs/baseline eval-runs/v1 eval-runs/v2
+    python scripts/evaluate.py score --dataset eval-data/coco-200 \
+        eval-runs/det-dino eval-runs/det-llmdet-tiny
 """
 
 import argparse
@@ -21,6 +28,7 @@ from pathlib import Path
 
 from app.profiles import DEFAULT_PROFILE, PROFILES
 from app.storage import save
+from app.vision_registry import GROUNDING_MODELS
 from evaluation import dataset as datasets
 from evaluation.metrics import score_image, summarize
 from evaluation.systems import SYSTEMS, load_predictions, write_config
@@ -105,7 +113,10 @@ def make_system(args):
             load_runtime(args.models_root / args.model), thinking=args.thinking
         )
     return PipelineRunner(
-        args.models_root, detect_only=args.system == "detector", profile=args.profile
+        args.models_root,
+        detect_only=args.system == "detector",
+        profile=args.profile,
+        overrides={"detector": args.detector},
     )
 
 
@@ -132,6 +143,11 @@ def main():
     run.add_argument(
         "--profile", choices=sorted(PROFILES), default=DEFAULT_PROFILE, help="pipeline/detector"
     )
+    run.add_argument(
+        "--detector",
+        choices=GROUNDING_MODELS,
+        help="pipeline/detector: grounding checkpoint (default: the profile's)",
+    )
     run.add_argument("--limit", type=int, help="Only the first N images")
 
     score = commands.add_parser("score", help="Score runs and print a comparison")
@@ -147,6 +163,8 @@ def main():
         print(f"{len(data['images'])} images, {objects} annotated objects -> {args.output}")
     elif args.command == "run":
         data = datasets.load(args.dataset)
+        # A detector key only when one was chosen: runs started before the option resume.
+        extra = {"detector": args.detector} if args.detector else {}
         write_config(
             args.output,
             dataset=data["name"],
@@ -154,6 +172,7 @@ def main():
             model=args.model if args.system == "baseline" else None,
             thinking=args.thinking if args.system == "baseline" else None,
             profile=None if args.system == "baseline" else args.profile,
+            **extra,
         )
         from evaluation.systems import run as run_system
 

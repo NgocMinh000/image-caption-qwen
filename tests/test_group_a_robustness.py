@@ -46,7 +46,7 @@ def test_selection_caps_at_31_by_score():
 
 
 class CrowdDetector:
-    def __init__(self, root):
+    def __init__(self, root, grounding="dino"):
         pass
 
     def load(self):
@@ -103,9 +103,11 @@ def test_crowded_scene_is_captioned_with_skipped_ids_recorded(tmp_path):
     backend = EchoCaption()
     result = run_image_with(path, tmp_path, backend)
     assert len(backend.rows) == 31
-    assert len(result["objects"]) == 40
-    statuses = [o["status"] for o in result["objects"]]
-    assert statuses.count("not_captioned") == 10  # 9 over limit + 1 over budget
+    assert len(result["objects"]) == 30
+    statuses = [o["status"] for o in result["candidates"]]
+    assert statuses == ["not_captioned"] * 10  # 9 over limit + 1 over budget
+    assert all("category" not in o for o in result["candidates"])
+    assert sum(len(ids) for ids in result["groups"].values()) == 30
     reasons = {s["reason"] for s in result["region_selection"]["skipped"]}
     assert reasons == {"region_limit", "context_budget"}
 

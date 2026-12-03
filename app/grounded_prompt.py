@@ -51,6 +51,7 @@ def evidence(objects, width, height):
                 ],
                 "position_vi": "Vùng " + position + " trong khung ảnh",
                 "category": item.get("category"),
+                "alternatives": item.get("alternatives", []),
             }
         )
     return rows

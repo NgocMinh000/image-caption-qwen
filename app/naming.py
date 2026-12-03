@@ -70,7 +70,11 @@ SYNONYMS = {
     "pants": ("quần", "quần jean", "quần short", "quần đùi", "quần kaki"),
     "dress": ("váy", "đầm"),
     "skirt": ("chân váy", "xà rông", "váy quấn"),
-    "shoe": ("giày thể thao", "giày da"),
+    "shoe": ("giày da",),
+    "sneaker": ("giày bata", "giày sneaker"),
+    "plastic bag": ("túi nilon", "túi ni-lông", "túi nylon", "bao ni lông", "túi nhựa"),
+    "face mask": ("khẩu trang y tế", "khẩu trang vải"),
+    "welding machine": ("máy hàn điện", "máy hàn que", "máy hàn điện tử"),
     "slipper": ("dép",),
     "glasses": ("kính mắt", "mắt kính"),
     "scarf": ("khăn", "khăn che mặt", "khăn trùm đầu"),
@@ -185,6 +189,48 @@ def resolve(name):
         return None, None
     _, term = max(matches, key=lambda m: (len(m[1]), -m[0]))
     return _TERMS[term]
+
+
+def head(text, window=3):
+    """("label", x) | ("outside", term) | (None, None) for the subject of a description.
+
+    The first known phrase that starts within the first `window` words: "Túi xách màu
+    nâu, đeo trên vai người" is a handbag, "Một em gái mặc áo trắng" a person, while
+    resolve() would pick the longest phrase anywhere (here "áo" or "túi xách").
+    """
+    text = " ".join((text or "").lower().split())
+    limit = len(" ".join(text.split(" ")[:window]))
+    match = _PATTERN.search(text)
+    if match is None or match.start() >= limit:
+        return None, None
+    return _TERMS[match.group(0)]
+
+
+def terms(text):
+    """Every known phrase in `text`, leftmost-longest, as (phrase, kind, value)."""
+    text = " ".join((text or "").lower().split())
+    return [(m.group(0), *_TERMS[m.group(0)]) for m in _PATTERN.finditer(text)]
+
+
+# Catalog names that are mostly verbs in a sentence: "kéo" is pull as well as scissors.
+VERB_LIKE = frozenset({"kéo", "cưa", "cuốc", "bào", "đục", "giũa"})
+
+# Quoted strings and all-caps words: text read off the photo ("VANS", 'Bakery Cafe').
+READ_TEXT = re.compile(r"['\"‘’“”«»]([^'\"‘’“”«»]{2,})['\"‘’“”«»]|\b[A-Z]{3,}\b")
+
+
+def strip_read_text(text):
+    """(text without words read off the photo, the removed words).
+
+    The prompt forbids reading text, which a 2B model does not always obey; a regex
+    is stricter. The quoted span becomes "chữ" so the sentence still reads.
+    """
+    removed = [m.group(1) or m.group(0) for m in READ_TEXT.finditer(text or "")]
+    if not removed:
+        return text, []
+    cleaned = READ_TEXT.sub("chữ", text)
+    cleaned = re.sub(r"\bchữ(\s+chữ)+\b", "chữ", cleaned)
+    return " ".join(cleaned.split()), removed
 
 
 def decide(result, rows):

@@ -47,6 +47,10 @@
           <summary class="block__title tune__summary">Tinh chỉnh <span class="tune__badge" id="tune-badge" hidden>đã đổi</span></summary>
           <div class="tune__body">
             <div class="field">
+              <label for="t-detector">Detector theo chữ</label>
+              <select id="t-detector" data-key="detector"></select>
+            </div>
+            <div class="field">
               <div class="field__row"><label for="t-threshold">DINO box</label><output id="o-threshold"></output></div>
               <input type="range" id="t-threshold" min="0.05" max="0.95" step="0.01" data-key="threshold">
             </div>
@@ -73,7 +77,7 @@
               <span class="switch__track" aria-hidden="true"></span>
               <span>Thinking cho v2</span>
             </label>
-            <p class="note">Áp cho mọi profile đã chọn; v1 luôn bật thinking.</p>
+            <p class="note">Áp cho mọi profile đã chọn; v1 luôn bật thinking. LLMDet cần tải trước: <code>scripts/download_models.py --only llmdet_tiny</code>.</p>
             <button type="button" class="btn btn--ghost btn--sm" id="reset">Về mặc định profile</button>
           </div>
         </details>

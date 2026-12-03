@@ -1,4 +1,9 @@
-"""Pinned Transformers implementation loaded only when the detector is enabled."""
+"""Pinned Transformers implementation loaded only when the detector is enabled.
+
+Serves every grounding checkpoint of app/vision_registry.py (Grounding DINO,
+LLMDet / MM-Grounding-DINO): the settings name the expected repo, revision and files;
+without them the pinned Grounding DINO base is expected.
+"""
 
 import hashlib
 import json
@@ -31,9 +36,12 @@ class GroundingBackend:
 
         path = Path(self.settings.model_path).resolve()
         receipt = json.loads((path / RECEIPT).read_text(encoding="utf-8"))
-        if receipt.get("model_id") != MODEL_ID or receipt.get("revision") != MODEL_REVISION:
-            raise ValueError("Checkpoint Grounding DINO không khớp; chạy lại bước download.")
-        if set(receipt.get("sha256", {})) != set(CHECKPOINT_FILES):
+        repo_id = getattr(self.settings, "repo_id", MODEL_ID)
+        revision = getattr(self.settings, "revision", MODEL_REVISION)
+        files = getattr(self.settings, "files", CHECKPOINT_FILES)
+        if receipt.get("model_id") != repo_id or receipt.get("revision") != revision:
+            raise ValueError(f"Checkpoint {repo_id} không khớp; chạy lại bước download.")
+        if set(receipt.get("sha256", {})) != set(files):
             raise ValueError("Checkpoint thiếu checksum; chạy lại bước download.")
         already_verified = getattr(self.settings, "checksums_verified", False)
         for filename, expected in receipt["sha256"].items():
@@ -66,7 +74,16 @@ class GroundingBackend:
                     f"Prompt {group} vượt {self.token_limit} token; không tự cắt/chia."
                 )
 
-    def detect(self, image, prompt, threshold, text_threshold, on_forward=None):
+    def detect(self, image, prompt, threshold, text_threshold, on_forward=None, labels=None):
+        """Boxes for `prompt`. Two ways to name a box (settings.decode):
+
+        tokens (Grounding DINO, default): the pinned post-processing joins every prompt
+          token whose probability passes `text_threshold`, so a box may come out as
+          "sewing machine electric lamp"; app/vision_results.catalog_label repairs it.
+        phrases (MM-Grounding-DINO, LLMDet): each label scores the mean probability of
+          its own tokens and a box takes its best label, as MM-Grounding-DINO itself
+          decodes; `text_threshold` is unused. Needs `labels`, in prompt order.
+        """
         tokens = self.processor.tokenizer(prompt, add_special_tokens=True)["input_ids"]
         if len(tokens) > self.token_limit:
             raise CaptionError("grounding_prompt_too_long", tokens=len(tokens))
@@ -80,6 +97,8 @@ class GroundingBackend:
                 outputs = self.model(**inputs)
                 if on_forward:
                     on_forward("completed")
+            if getattr(self.settings, "decode", "tokens") == "phrases" and labels:
+                return self.by_phrase(outputs, labels, threshold, image.size)
             result = self.processor.post_process_grounded_object_detection(
                 outputs,
                 inputs.input_ids,
@@ -90,7 +109,7 @@ class GroundingBackend:
         except self.torch.cuda.OutOfMemoryError as exc:
             raise CaptionError("grounding_out_of_memory") from exc
         except (RuntimeError, ValueError) as exc:
-            logging.getLogger("grounding").exception("Grounding DINO suy luận thất bại")
+            logging.getLogger("grounding").exception("Detector grounding suy luận thất bại")
             raise CaptionError("grounding_inference_failed") from exc
         boxes = result["boxes"].detach().cpu().tolist()
         labels = list(result["text_labels"])
@@ -102,4 +121,39 @@ class GroundingBackend:
             "boxes": boxes,
             "scores": result["scores"].detach().cpu().tolist(),
             "text_labels": labels,
+        }
+
+    def spans(self, labels):
+        """Token positions of each label in labels_prompt(labels): [CLS] a . b . [SEP]."""
+        spans, start = [], 1
+        for label in labels:
+            length = len(self.processor.tokenizer(label, add_special_tokens=False)["input_ids"])
+            spans.append((start, start + length))
+            start += length + 1  # the period after the label
+        return spans
+
+    def by_phrase(self, outputs, labels, threshold, size):
+        torch = self.torch
+        probs = torch.sigmoid(outputs.logits[0].float())  # (queries, max_text_len)
+        spans = self.spans(labels)
+        if spans[-1][1] > probs.shape[-1]:
+            raise CaptionError("grounding_prompt_too_long", tokens=spans[-1][1])
+        per_label = torch.stack([probs[:, a:b].mean(-1) for a, b in spans], dim=-1)
+        scores, best = per_label.max(-1)
+        keep = scores > threshold
+        cx, cy, w, h = outputs.pred_boxes[0].float()[keep].unbind(-1)
+        width, height = size
+        boxes = torch.stack(
+            [
+                (cx - w / 2) * width,
+                (cy - h / 2) * height,
+                (cx + w / 2) * width,
+                (cy + h / 2) * height,
+            ],
+            dim=-1,
+        )
+        return {
+            "boxes": boxes.cpu().tolist(),
+            "scores": scores[keep].cpu().tolist(),
+            "text_labels": [labels[i] for i in best[keep].cpu().tolist()],
         }

@@ -1,8 +1,50 @@
 """Model substitutes shared by pipeline tests."""
 
+import re
+
+
+class StagedBackend:
+    """Answers the staged profile's questions from a script, like a model would.
+
+    letter_probabilities reads the option lines of the question ("A. ba lô") and gives
+    most of the mass to the first preferred text it finds (`prefer`, in order), with
+    an optional bias toward the first letter; write returns scripted text chosen by
+    the prompt. Every call is kept in `calls`.
+    """
+
+    def __init__(self, prefer=(), texts=None, first_letter_bias=0.0):
+        self.prefer, self.texts = list(prefer), dict(texts or {})
+        self.bias, self.calls = first_letter_bias, []
+        self.manifest = {"checkpoint": {"repo_id": "fixture"}}
+
+    def letter_probabilities(self, content, letters, system):
+        question = content[-1]
+        options = dict(re.findall(r"^([A-H])\. (.+)$", question, re.M))
+        assert list(options) == list(letters)
+        scores = dict.fromkeys(letters, 1.0)
+        for wanted in self.prefer:
+            hit = next((x for x, text in options.items() if text == wanted), None)
+            if hit:
+                scores[hit] = 20.0
+                break
+        scores[letters[0]] += self.bias
+        total = sum(scores.values())
+        self.calls.append(("choose", question))
+        return {"probs": [scores[x] / total for x in letters], "mass": 0.9, "prompt_tokens": 10}
+
+    def write(self, content, system, max_new_tokens, answer_prefix="", template=None, config=None):
+        prompt = content[-1]
+        self.calls.append(("write", prompt))
+        if template:
+            text = self.texts.get("person", "")
+        else:
+            key = next((k for k in self.texts if k != "person" and k in prompt), None)
+            text = self.texts.get(key, "")
+        return {"text": answer_prefix + text, "tokens": 5, "stop": "end_of_turn"}
+
 
 class EchoDetector:
-    def __init__(self, root):
+    def __init__(self, root, grounding="dino"):
         pass
 
     def load(self):

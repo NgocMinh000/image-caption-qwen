@@ -15,6 +15,7 @@ import traceback
 import uuid
 from pathlib import Path
 
+from app.results import all_objects
 from app.storage import read, save
 
 BASELINE_PROMPT = (
@@ -79,20 +80,30 @@ def boxes(objects, skipped_ids=()):
 
 class PipelineRunner:
     def __init__(
-        self, models_root, detect_only=False, detector_factory=None, loader=None, profile="v2"
+        self,
+        models_root,
+        detect_only=False,
+        detector_factory=None,
+        loader=None,
+        profile="v2",
+        overrides=None,
     ):
         from app.engine import Engine
 
         self.engine = Engine(models_root, detector_factory, loader)
-        self.detect_only, self.profile = detect_only, profile
+        self.detect_only, self.profile, self.overrides = detect_only, profile, overrides
 
     def __call__(self, image_path, run_dir):
         result = self.engine.run(
-            image_path, run_dir, profile=self.profile, detect_only=self.detect_only
+            image_path,
+            run_dir,
+            profile=self.profile,
+            overrides=self.overrides,
+            detect_only=self.detect_only,
         )
         if self.detect_only:
             return {"detections": boxes(result["objects"])}
-        return {"caption": result["caption"], "detections": boxes(result["objects"])}
+        return {"caption": result["caption"], "detections": boxes(all_objects(result))}
 
     def partial(self, run_dir):
         """Boxes from a failed run, when detection finished before the failure."""

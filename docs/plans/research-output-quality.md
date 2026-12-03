@@ -222,6 +222,8 @@ Phương án mới khác các vòng trước ở bốn điểm:
 
 ### Thứ tự triển khai
 
+Trạng thái: P0–P5 đã có mã (profile v3, `app/staged.py`), chưa đo trên model thật. Chi tiết và chỗ khác với kế hoạch: `p1-p5-staged.md`.
+
 | Bước | Nội dung | Sửa lỗi | Rủi ro |
 |---|---|---|---|
 | P0 | Tách `objects` và `candidates`. Lập đáp án cho 10 ảnh hiện trường: vật trong 6 nhóm, box, thuộc tính người chính, tương tác. Viết script chấm điểm. | L1; đo được mọi bước sau | Gán đáp án tốn công: tôi soạn nháp, bạn duyệt |

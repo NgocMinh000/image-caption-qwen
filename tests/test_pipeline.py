@@ -14,7 +14,7 @@ class Detector:
     fail = False
     empty = False
 
-    def __init__(self, root):
+    def __init__(self, root, grounding="dino"):
         pass
 
     def load(self):

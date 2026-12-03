@@ -86,13 +86,16 @@ def select_regions(
     max_per_label=None,
     person_weight=1.0,
     apparel_weight=1.0,
+    max_people=None,
 ):
     """Drop overlapping boxes of the same concept family, then keep the top `limit`.
 
     A family groups near-synonyms (knife/kitchen knife, car/taxi, paper/document), so
     one object reported under two labels reaches the caption model once. With
     contain_threshold, a box mostly inside another of its family is a duplicate too;
-    max_per_label keeps eight parked cars from taking every slot.
+    max_per_label keeps eight parked cars from taking every slot. With max_people,
+    people do not count toward `limit` and have a cap of their own: a caption model
+    that sees each region on its own has no context reason to drop a person.
 
     Returns (selected objects in original order, skipped records). Runs before any
     caption model loads, so crowded scenes no longer fail after the expensive steps.
@@ -102,7 +105,7 @@ def select_regions(
         range(len(objects)),
         key=lambda i: priority(objects[i], i, weight, person_weight, apparel_weight),
     )
-    kept, skipped, per_label = [], [], {}
+    kept, skipped, per_label, people = [], [], {}, 0
     for i in order:
         obj = objects[i]
         if image_size and (min_side or min_area) and too_small(obj, image_size, min_side, min_area):
@@ -141,11 +144,16 @@ def select_regions(
             and per_label.get(family, 0) >= max_per_label
         ):
             skipped.append({"id": obj["id"], "reason": "label_limit"})
-        elif len(kept) >= limit:
+        elif (
+            people >= max_people
+            if max_people is not None and family == "person"
+            else len(kept) - (people if max_people is not None else 0) >= limit
+        ):
             skipped.append({"id": obj["id"], "reason": "region_limit"})
         else:
             kept.append(i)
             per_label[family] = per_label.get(family, 0) + 1
+            people += family == "person"
     kept.sort()
     return [objects[i] for i in kept], skipped
 

@@ -614,6 +614,132 @@ class RegionTokenBackend:
             "skipped_regions": skipped,
         }
 
+    # --- staged profile primitives (app/staged.py) ------------------------------------
+    def prepare_turn(self, content, system, answer_prefix=""):
+        """Processor inputs for one user turn; `content` mixes text and PIL images.
+
+        Images must already be sized to multiples of crops.FACTOR (staged.sized does
+        that); the processor is told to keep them and the grid is checked, as in
+        caption_crops. Non-thinking: the template closes an empty <think> block.
+        `answer_prefix` is text the answer is forced to start with.
+        """
+        from app import crops
+
+        images = [part for part in content if not isinstance(part, str)]
+        chat = [
+            {"role": "system", "content": system},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": part} if isinstance(part, str) else {"type": "image"}
+                    for part in content
+                ],
+            },
+        ]
+        text = self.processor.apply_chat_template(
+            chat, tokenize=False, add_generation_prompt=True, enable_thinking=False
+        )
+        options = {}
+        if images:
+            options = {
+                "images": images,
+                "min_pixels": crops.FACTOR**2,
+                "max_pixels": max(w * h for w, h in (im.size for im in images)),
+            }
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            inputs = self.processor(text=[text + answer_prefix], return_tensors="pt", **options)
+        if images:
+            p = self.processor.image_processor.patch_size
+            expected = [[1, im.size[1] // p, im.size[0] // p] for im in images]
+            if inputs["image_grid_thw"].tolist() != expected:
+                raise ValueError("Processor resized prepared images; grid differs from plan")
+        return inputs
+
+    def letter_tokens(self, letters):
+        ids = [self.processor.tokenizer.encode(x, add_special_tokens=False) for x in letters]
+        if any(len(i) != 1 for i in ids) or len({i[0] for i in ids}) != len(ids):
+            raise ValueError("Answer letters must be distinct single tokens")
+        return [i[0] for i in ids]
+
+    def letter_probabilities(self, content, letters, system):
+        """P(first answer token = letter), renormalized over `letters`; one forward.
+
+        Scoring the answer letter instead of reading generated text means the answer is
+        always one of the options and comes with a probability (multiple choice scored
+        by likelihood, as in DA-HOI and VQAScore). `mass` is how much of the full
+        distribution the letters got: a low value means the model wanted to say
+        something else.
+        """
+        import torch
+
+        ids = self.letter_tokens(letters)
+        inputs = self.move(self.prepare_turn(content, system))
+        self.model.model.rope_deltas = None
+        with torch.inference_mode():
+            logits = self.model(**inputs, use_cache=False, logits_to_keep=1).logits[0, -1]
+        full = torch.softmax(logits.float(), dim=-1)
+        chosen = full[ids]
+        return {
+            "probs": (chosen / chosen.sum().clamp_min(1e-12)).tolist(),
+            "mass": float(chosen.sum()),
+            "prompt_tokens": int(inputs["input_ids"].shape[1]),
+        }
+
+    def write(self, content, system, max_new_tokens, answer_prefix="", template=None, config=None):
+        """Greedy short answer. `template` (constrained.SlotTemplate slots) forces a format.
+
+        Returns {"text": answer_prefix + generated text, "tokens", "stop", ...}.
+        """
+        import torch
+        from transformers import LogitsProcessorList, StoppingCriteriaList
+
+        from app.constrained import SlotTemplate
+
+        config = config or {}
+        inputs = self.move(self.prepare_turn(content, system, answer_prefix))
+        length = int(inputs["input_ids"].shape[1])
+        processors = LogitsProcessorList()
+        if template:
+            slots = SlotTemplate(
+                self.processor.tokenizer,
+                length,
+                template["slots"],
+                self.stop_ids(),
+                template.get("max_value_tokens", 16),
+            )
+            processors.append(slots)
+            # The template ends the turn itself; the budget only has to let it.
+            max_new_tokens = max(max_new_tokens, slots.budget)
+        if config.get("block_cjk"):
+            processors.append(BlockTokens(cjk_token_ids(self.processor.tokenizer)))
+        stopping = answer_limit(length, max_new_tokens)
+        self.model.model.rope_deltas = None
+        started = time.perf_counter()
+        with torch.inference_mode():
+            sequences = self.model.generate(
+                **inputs,
+                do_sample=False,
+                max_new_tokens=max_new_tokens,
+                use_cache=True,
+                logits_processor=processors,
+                stopping_criteria=StoppingCriteriaList([stopping]),
+            )
+        output_ids = sequences[0, length:].detach().cpu()
+        ended = bool(output_ids.numel()) and int(output_ids[-1]) in self.stop_ids()
+        text = self.processor.tokenizer.decode(output_ids, skip_special_tokens=True)
+        return {
+            "text": (answer_prefix + text).strip(),
+            "tokens": int(output_ids.numel()),
+            "stop": "end_of_turn" if ended else stopping.reason or "max_new_tokens",
+            "prompt_tokens": length,
+            "ms": (time.perf_counter() - started) * 1000,
+        }
+
+    def stop_ids(self):
+        eos = self.model.generation_config.eos_token_id
+        return list(eos) if isinstance(eos, (list, tuple)) else [eos]
+
     def caption_crops(self, image, rows, directory, config, on_event=None):
         """v2: overview + re-encoded crops through the native processor, one generation.
 
