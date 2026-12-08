@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app.grounding_backend import GroundingBackend
-from app.grounding_catalog import GROUP_LABELS, LABEL_GROUP, labels_prompt
+from app.grounding_catalog import GROUP_LABELS, LABEL_GROUP, labels_for, labels_prompt
 from app.vision_registry import (
     DEFAULT_GROUNDING,
     GROUNDING_MODELS,
@@ -174,22 +174,24 @@ class DetectionBackend:
             torch.cuda.empty_cache()
 
 
-def plan_forwards(config):
+def plan_forwards(config, image_type=None):
     """The detector forwards a detection profile makes, in order.
 
     DINO prompts of at most `dino_chunk` labels within a group (all of them without
     it); OWLv2 once with every label when `owl_single_forward`, since it scores each
-    text query independently, else once per group.
+    text query independently, else once per group. On a CCTV image (`image_type`,
+    from v4's scene gate) close-up-only trace labels are not queried.
     """
     plan = []
-    for group, labels in GROUP_LABELS.items():
+    catalog = {group: labels_for(group, image_type) for group in GROUP_LABELS}
+    for group, labels in catalog.items():
         size = config.get("dino_chunk") or len(labels)
         for start in range(0, len(labels), size):
             plan.append({"source": "dino", "group": group, "labels": labels[start : start + size]})
         if not config.get("owl_single_forward"):
             plan.append({"source": "owlv2", "group": group, "labels": labels})
     if config.get("owl_single_forward"):
-        every = tuple(label for labels in GROUP_LABELS.values() for label in labels)
+        every = tuple(label for labels in catalog.values() for label in labels)
         plan.append({"source": "owlv2", "group": "all", "labels": every})
     return plan
 
@@ -339,13 +341,13 @@ def merge_same_object(objects, threshold, k):
     return sorted(kept, key=lambda o: order[id(o)]), records
 
 
-def detect_image(image, metadata, backend, config, progress):
+def detect_image(image, metadata, backend, config, progress, image_type=None):
     """Run the profile's forwards, then per group: NMS each detector, fuse the two.
 
     `config` is a profile's "detection" section (app/profiles.py).
     """
     thresholds = config["thresholds"]
-    plan = plan_forwards(config)
+    plan = plan_forwards(config, image_type)
     started = time.perf_counter()
     progress.update(status="running", image=metadata, groups=[], objects=[], forward_ledger=[])
     raw_by_group = {group: {"dino": [], "owlv2": []} for group in GROUP_LABELS}
