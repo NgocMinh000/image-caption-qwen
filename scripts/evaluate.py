@@ -26,6 +26,7 @@
 import argparse
 from pathlib import Path
 
+from app.checkpoint import QWEN_DIRECTORY
 from app.profiles import DEFAULT_PROFILE, PROFILES
 from app.storage import save
 from app.vision_registry import GROUNDING_MODELS
@@ -33,7 +34,7 @@ from evaluation import dataset as datasets
 from evaluation.metrics import score_image, summarize
 from evaluation.systems import SYSTEMS, load_predictions, write_config
 
-DEFAULT_MODEL = "Huihui-Qwen3.5-2B-abliterated"
+DEFAULT_MODEL = QWEN_DIRECTORY
 
 
 def score_run(data, directory):

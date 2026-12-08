@@ -1,0 +1,176 @@
+# Kế hoạch triển khai profile v4
+
+Kế hoạch này làm theo [scope-v4.md](scope-v4.md). Mỗi giai đoạn kết thúc bằng một commit, kèm kiểm thử chạy được không cần GPU. Giai đoạn nào có số đo trên GPU thì kết quả được ghi vào cuối file này.
+
+## Hiện trạng liên quan
+
+- **Dùng lại được:**
+  - detector (`app/detection.py`, `grounding_backend.py`, `vision_registry.py`, `vision_results.py`);
+  - crop và khung đỏ (`staged.Views`, `crops.fit/expand`);
+  - chấm xác suất chữ cái đáp án (`letter_probabilities`);
+  - ép format khi sinh (`constrained.SlotTemplate`);
+  - lọc chữ đọc từ ảnh (`naming.strip_read_text`);
+  - engine giữ model trên GPU, web, `run_field.py`, `score_field.py`.
+- **Chỉ v1, v2 dùng:** `region_tokens.py`, phần region-token và parity trong `region_token_backend.py`, `grounded_prompt.py`, `grounded_scene.py`, phần v2 của `crops.py`.
+- **Checkpoint:** đang ghim Qwen3.5-2B ở `app/checkpoint.py` và `engine.QWEN_DIRECTORY`.
+- **Dữ liệu đo:** field-20 có 20 ảnh nhưng **chưa có `answer-key.json`**. Muốn có số đo thì phải gán nhãn trước.
+
+## Ước lượng độ trễ (cần đo ở G0)
+
+Ngân sách dưới khoảng 60 giây mỗi ảnh trên 4B. Các con số dưới đây là giả định, chưa đo.
+
+| Bước | Số lượt gọi Qwen | Ước tính |
+|---|---|---|
+| Detector | 0 | 3–5 s |
+| Cổng ảnh (1 JSON có ràng buộc) | 1 | 2–3 s |
+| Qwen grounding | 1 lượt cho mỗi nhóm bật | 3–6 s mỗi nhóm |
+| Kiểm chứng + thuộc tính, gộp thành 1 JSON cho mỗi vật | ≤ 16 | 1,5–2,5 s mỗi vật |
+| Caption + soát | 2–4 | 5–8 s |
+
+Hệ quả cho thiết kế:
+- **Gộp kiểm chứng nhãn vào lượt thuộc tính.** Trường đầu tiên của JSON là `class`, chọn trong các ứng viên cộng `background` và `other`. Bỏ trắc nghiệm 4 thứ tự của v3.
+- **Qwen grounding chỉ chạy cho những nhóm detector yếu**: vùng chữ, dấu vết, cửa/cổng, vật giống vũ khí. Nếu G0 cho thấy còn ngân sách thì bật thêm cho người và xe.
+
+Cả hai quyết định đều chốt lại sau khi đo ở G0 và G4.
+
+## G0. Nền: model 4B và số đo gốc
+
+1. Ghim checkpoint Qwen3.5-4B:
+   - `app/checkpoint.py`, `engine.QWEN_DIRECTORY`, `scripts/download_models.py`;
+   - nạp được bằng runtime hiện tại (Transformers đang khóa commit).
+2. Chạy `scripts/probe_coordinates.py` trên 4B để xác nhận thang toạ độ grounding (0–1000 hay pixel).
+3. Đo trên server: thời gian một forward chấm chữ cái, một lượt sinh 40 token, một lượt grounding, và VRAM đỉnh khi giữ detector và 4B cùng lúc.
+4. Chạy v3 (đổi sang 4B) trên field-20 để làm mốc trước khi xoá v3.
+
+Phần code đã làm: ghim `huihui-ai/Huihui-Qwen3.5-4B-abliterated@5581467d` (`app/checkpoint.py`), nới kiểm kiến trúc theo `text_config.hidden_size` (4B: 2560), thêm `scripts/benchmark_qwen.py`. Mọi bước đo chạy **trên server**, không chạy trên máy phát triển (GPU 8 GB không chứa được 4B BF16):
+
+```bash
+git pull && .venv-region-tokens/bin/python scripts/download_models.py
+.venv-region-tokens/bin/python scripts/probe_coordinates.py --output eval-runs/g0-probe --thinking off
+.venv-region-tokens/bin/python scripts/benchmark_qwen.py --images eval-data/field-20/images \
+  --output eval-runs/g0-benchmark --with-detectors
+.venv-region-tokens/bin/python scripts/run_field.py --images eval-data/field-20/images \
+  --profile v3 --output eval-runs/field-v3-4b
+```
+
+Gửi lại `eval-runs/g0-probe/non-thinking/summary.json`, `eval-runs/g0-benchmark/summary.json` (và `records.json`) để ghi số đo vào cuối file này.
+
+**Xong khi:** có bảng số đo trong file này và quyết định cuối về hai điểm thiết kế ở trên.
+
+## G1. Schema và danh mục
+
+1. Tạo `app/schema.py` làm nguồn duy nhất cho:
+   - enum của cấp ảnh, từng lớp, bảng màu, nhãn `*_vi`;
+   - hàm `validate(obj, scene)`: đổi giá trị ngoài enum thành `unknown`, đặt `color = null` khi hồng ngoại, đặt `needs_review` cho II.4.
+2. Thu hẹp danh mục detector (`app/grounding_catalog.py`) theo scope:
+   - người;
+   - phương tiện (9 loại);
+   - thiết bị (4 loại);
+   - đồ cá nhân (7 loại);
+   - vật giống vũ khí (nhãn detector vẫn mịn để tăng recall, nhưng ánh xạ về 3 nhóm hình thái);
+   - giấy tờ (4 dạng);
+   - lớp mới: dấu vết (9), vùng chữ (7), cửa/cổng (4).
+3. Cập nhật `CONCEPT_FAMILIES` và `naming.py` theo danh mục mới.
+
+**Xong khi:** kiểm thử bao phủ được mọi enum, ánh xạ nhãn detector sang lớp v4, và `validate`.
+
+## G2. Phát hiện và hình học
+
+1. Tạo `app/qwen_grounding.py`:
+   - mỗi nhóm một prompt theo kiểu cookbook, chỉ dùng nhãn của nhóm đó;
+   - parse `bbox_2d` nới lỏng và đổi về pixel theo thang đo được ở G0;
+   - nhóm nào được bật phụ thuộc vào `image_type` của cổng ảnh.
+2. Gộp box Qwen với box detector: IoU ≥ ngưỡng và cùng lớp thì gộp, ghi `source`. Box chỉ đến từ Qwen vẫn đi tiếp sang kiểm chứng như box detector.
+3. Tạo `app/geometry.py` để tính:
+   - `region` 3×3 theo tâm box;
+   - `area_ratio`;
+   - `parent_id`: đồ vật, vùng chữ hoặc dấu vết gắn vào người hoặc xe có tỉ lệ chứa lớn nhất, trên một ngưỡng;
+   - `attributes_enabled` theo cạnh ngắn tính bằng pixel;
+   - `too_small` cho vùng chữ theo chiều cao box;
+   - gợi ý `placement` từ `parent_id`;
+   - số người trên xe hai bánh.
+4. Chọn vùng: giữ cách của v3 (16 vật, người tính riêng). Vùng chữ và dấu vết có hạn mức riêng.
+
+**Xong khi:** có kiểm thử hình học, gộp box và parse grounding với output mẫu, và một lượt chạy thật trên vài ảnh field-20 có vẽ box.
+
+## G3. Cổng ảnh (mục III)
+
+1. Thêm `EnumTemplate` vào `app/constrained.py`. Template tự viết khoá; giá trị chỉ được chọn trong cây token (trie) của các giá trị enum. Đây là một phiên bản tổng quát của `SlotTemplate` cho giá trị đóng.
+2. Gọi một lượt trên ảnh toàn cảnh để lấy các trường ở mục 4.1 của scope.
+   - `scene_disturbed` chỉ hỏi khi ảnh chụp gần và ở trong nhà.
+   - Kết quả nằm ở `scene` của JSON đầu ra.
+
+**Xong khi:** có kiểm thử `EnumTemplate` trên tiny model với tokenizer thật (giá trị luôn thuộc enum, kết thúc lượt đúng chỗ) và kiểm thử cổng với model kịch bản.
+
+## G4. Kiểm chứng và thuộc tính từng vật
+
+1. Mỗi vật được sinh một JSON có ràng buộc trên ảnh toàn cảnh có khung đỏ và crop:
+   - trường `class` chọn trong các ứng viên (nhãn detector hoặc Qwen, nhãn thay thế, `background`, `other`);
+   - sau đó là các thuộc tính lõi của lớp đó, chỉ khi `attributes_enabled`.
+2. Trạng thái: `class` trùng họ ứng viên thì `confirmed`; `background` thì `rejected`; `other`, hoặc xác suất token đầu của `class` thấp, thì `uncertain`.
+3. Vùng chữ: hỏi `region_type` và `legibility`. Lưu crop và đặt `needs_ocr` theo quy tắc trong scope.
+4. Gọi `validate`, sau đó lọc trùng theo hình học như v3.
+5. Đo trên field-20: độ trễ, tỉ lệ `unknown` của từng thuộc tính, và so tỉ lệ loại/giữ với trắc nghiệm của v3. Nếu bản gộp kém rõ, quay lại kiểm chứng trắc nghiệm với 2 thứ tự.
+
+**Xong khi:** toàn luồng chạy với model kịch bản, và có số đo trên field-20 ghi ở cuối file.
+
+## G5. Caption và kiểm tra theo JSON
+
+1. Viết caption từ các dòng sự thật dựng từ JSON: cấp ảnh, người, vật, dấu vết, vùng chữ (chỉ nói "có biển số", không nói nội dung). LLM được tự viết quan hệ giữa các vật.
+2. Soát caption bằng code trước, không gọi model:
+   - vật trong danh mục mà JSON không có;
+   - màu khác với JSON, hoặc có màu khi ảnh hồng ngoại;
+   - số đếm sai;
+   - tên vũ khí cụ thể;
+   - chữ đọc từ ảnh.
+
+   Có lỗi thì viết lại một lần, nếu vẫn sai thì cắt mệnh đề hoặc câu (`drop_clauses`, `drop_sentences`).
+3. Bỏ `relate`, `predicates` và phần soát hành động trong caption.
+
+**Xong khi:** có kiểm thử cho từng loại lỗi soát, và caption field-20 không còn lỗi thuộc các loại trên.
+
+## G6. Đầu ra, giao diện, đánh giá
+
+1. Bố cục kết quả mới `v4`:
+   - `scene`, `objects`, `text_regions`, `traces`, `candidates`, `caption`, `caption_check`, `timing`;
+   - không còn `relations`.
+2. Cập nhật web (`app/web.py`):
+   - hiện bảng cấp ảnh, thuộc tính và vùng 3×3;
+   - lọc theo `needs_review` và `needs_ocr`;
+   - xem crop vùng chữ.
+3. Mở rộng bộ chấm:
+   - `evaluation/field.py`, `scripts/score_field.py`: chấm cấp ảnh, thuộc tính (độ chính xác khi khác `unknown`, và coverage), vùng chữ, dấu vết;
+   - lệnh `draft` sinh nháp đáp án theo schema v4.
+4. **Gán nhãn field-20 (cần bạn làm):** dùng `draft` rồi `draw` để duyệt và sửa JSON. Ước tính 2–3 giờ cho 20 ảnh.
+
+**Xong khi:** có bảng điểm v4 trên field-20, đặt cạnh mốc v3 đo ở G0.
+
+## G7. Dọn code cũ
+
+1. Xoá:
+   - profile v1, v2, v3;
+   - `region_tokens.py`, `grounded_prompt.py`, `grounded_scene.py`;
+   - phần region-token và parity của backend, phần v2 của `crops.py`;
+   - `staged.py` sau khi đã chuyển phần dùng lại sang module v4;
+   - kiểm thử của các phần trên;
+   - `scripts/probe_coordinates.py` nếu không còn dùng.
+2. `DEFAULT_PROFILE = "v4"`. Cập nhật CLI, `evaluate.py`, `run_field.py`, README.
+
+**Xong khi:** bộ kiểm thử và ruff đều qua, README chỉ còn mô tả v4.
+
+## Thứ tự và phụ thuộc
+
+G0 → G1 → G2 và G3 (làm song song được) → G4 → G5 → G6 → G7.
+
+Có thể bắt đầu G6.3–G6.4 (bộ chấm và nháp đáp án) ngay sau G1, để có đáp án sẵn sàng trước khi đo G4.
+
+## Rủi ro
+
+- **Checkpoint 4B:** bản trên server là bản gốc `Qwen/Qwen3.5-4B` hay bản abliterated? Có cần dùng chung revision không? Việc này ảnh hưởng tới việc ghim checkpoint và receipt.
+- **Gộp kiểm chứng vào lượt thuộc tính** có thể đưa lại thiên vị vị trí mà v3 đã khử. Phải đo ở G4 trước khi bỏ hẳn cách cũ.
+- **Danh mục detector hẹp hơn** có thể làm giảm recall với các vật trước đây được tìm nhờ nhãn gần nghĩa (ví dụ "hoe" để tìm vật dài). Nên giữ nhãn detector mịn và ánh xạ về lớp v4, không xoá hẳn.
+- **20 ảnh là ít** cho 30+ thuộc tính. Số đo chỉ dùng để phát hiện lỗi lớn, chưa đủ để đặt ngưỡng giữ hay bỏ thuộc tính như file khả thi đề xuất.
+
+## Số đo
+
+(điền sau G0, G4, G6)

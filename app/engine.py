@@ -10,9 +10,8 @@ runs either way. It needs VRAM for DINO, OWLv2 and Qwen at once.
 import threading
 from pathlib import Path
 
+from app.checkpoint import QWEN_DIRECTORY
 from app.profiles import DEFAULT_PROFILE
-
-QWEN_DIRECTORY = "Huihui-Qwen3.5-2B-abliterated"
 
 
 class Persistent:

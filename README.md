@@ -57,7 +57,7 @@ Chạy trên Linux với GPU CUDA hỗ trợ BF16.
 bash scripts/install_region_tokens.sh cuda
 ```
 
-Tải 3 checkpoint đúng revision vào `models/` (khoảng 6 GB, chạy lại để tiếp tục nếu bị ngắt). Script kiểm checksum trọng số detector và ghi receipt mà pipeline kiểm khi nạp:
+Tải 3 checkpoint đúng revision vào `models/` (khoảng 11 GB; Qwen3.5-4B BF16 chiếm 9,1 GB nên cần GPU lớn hơn 8 GB, chạy lại để tiếp tục nếu bị ngắt). Script kiểm checksum trọng số detector và ghi receipt mà pipeline kiểm khi nạp:
 
 ```bash
 .venv-region-tokens/bin/python scripts/download_models.py
@@ -67,7 +67,7 @@ Tải 3 checkpoint đúng revision vào `models/` (khoảng 6 GB, chạy lại �
 |---|---|---|
 | `grounding-dino-base` | `IDEA-Research/grounding-dino-base`, revision `12bdfa3120f3e7ec7b434d90674b3396eccf88eb` | `grounding_checkpoint.json` |
 | `owlv2-base-patch16-ensemble` | `google/owlv2-base-patch16-ensemble`, revision `cfd3195ba4ea9592eec887ded089f4c08eff231d` | `vision_checkpoint.json` |
-| `Huihui-Qwen3.5-2B-abliterated` | `huihui-ai/Huihui-Qwen3.5-2B-abliterated`, revision `b2e291a65f29a9b148981fa5299caea5d35bd4c8` | `correction-model-info.json` |
+| `Huihui-Qwen3.5-4B-abliterated` | `huihui-ai/Huihui-Qwen3.5-4B-abliterated`, revision `5581467dfd52bf338c782006a6cdce05c42594be` | `correction-model-info.json` |
 
 ### Detector theo chữ: Grounding DINO hoặc LLMDet
 

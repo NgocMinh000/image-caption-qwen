@@ -11,6 +11,7 @@ from pathlib import Path
 
 from app import results
 from app.caption import CaptionSettings, prepare_image
+from app.checkpoint import QWEN_DIRECTORY
 from app.detection import DetectionBackend, detect_image
 from app.grounded_prompt import evidence
 from app.grounded_scene_images import decode, png_bytes
@@ -119,7 +120,7 @@ def run_image(
         )
         rows = evidence(selected, image.width, image.height)
         emit("load_caption")
-        backend = caption_loader(models_root / "Huihui-Qwen3.5-2B-abliterated")
+        backend = caption_loader(models_root / QWEN_DIRECTORY)
         attempt = output / "caption" / str(uuid.uuid4())
         attempt.mkdir(parents=True)
         save(

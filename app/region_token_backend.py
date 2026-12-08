@@ -285,11 +285,12 @@ def load_runtime(model_path):
         raise ValueError("Install requirements-region-tokens.txt in the isolated runtime")
     config = AutoConfig.from_pretrained(model_path, local_files_only=True, trust_remote_code=False)
     v = config.vision_config
+    # The merger projects into the language model's width: 2048 for 2B, 2560 for 4B.
     if (config.model_type, v.patch_size, v.spatial_merge_size, v.out_hidden_size) != (
         "qwen3_5",
         16,
         2,
-        2048,
+        config.text_config.hidden_size,
     ) or getattr(v, "deepstack_visual_indexes", []):
         raise ValueError("Checkpoint architecture differs from the audited Huihui profile")
     if not torch.cuda.is_available():

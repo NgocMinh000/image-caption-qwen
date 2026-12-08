@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PIL import Image, ImageDraw  # noqa: E402
 
+from app.checkpoint import QWEN_DIRECTORY  # noqa: E402
 from app.storage import save  # noqa: E402
 
 COLORS = {
@@ -412,7 +413,7 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--model", type=Path, default=Path("models/Huihui-Qwen3.5-2B-abliterated"))
+    parser.add_argument("--model", type=Path, default=Path("models") / QWEN_DIRECTORY)
     parser.add_argument("--output", type=Path, required=True, help="New directory for results")
     parser.add_argument(
         "--scenes", type=int, default=len(SCENE_SIZES), choices=range(1, len(SCENE_SIZES) + 1)
@@ -422,7 +423,7 @@ def main():
         "--thinking",
         choices=["off", "on", "both"],
         default="off",
-        help="Qwen3.5-2B defaults to non-thinking; 'both' runs the probe twice",
+        help="Qwen3.5 defaults to non-thinking here; 'both' runs the probe twice",
     )
     parser.add_argument(
         "--image", type=Path, action="append", default=[], help="Real photo (repeatable)"

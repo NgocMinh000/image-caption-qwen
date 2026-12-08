@@ -16,8 +16,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from app.checkpoint import QWEN_REPO, QWEN_REVISION
-from app.engine import QWEN_DIRECTORY
+from app.checkpoint import QWEN_DIRECTORY, QWEN_REPO, QWEN_REVISION
 from app.vision_registry import MODELS, receipt_id_key, receipt_name
 
 QWEN_PATTERNS = ["*.safetensors", "*.json", "*.txt", "*.jinja", "*.model"]
