@@ -2,7 +2,7 @@
 
 Systems:
   baseline  Qwen captions the whole image directly; the reference the pipeline must beat.
-  pipeline  the project's run_image: detectors, then the profile's staged Qwen calls.
+  pipeline  the project's run_image: the profile's Qwen calls and detectors (v4).
   detector  run_image(detect_only=True): boxes only, for recall and threshold work.
 
 Models load once per run through app.engine.Engine, so a run needs VRAM for DINO,

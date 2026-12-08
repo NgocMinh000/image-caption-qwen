@@ -11,7 +11,7 @@ from app.profiles import PROFILES
 from app.storage import read
 from tests.tests_support import person_backend
 
-FORWARDS = len(plan_forwards(PROFILES["v3"]["detection"]))
+FORWARDS = len(plan_forwards(PROFILES["v4"]["detection"]))
 
 
 class Detector:
@@ -51,7 +51,7 @@ def image(tmp_path):
     return path
 
 
-def test_image_entry_point_unloads_before_caption_and_reuses_frozen_detection(image, tmp_path):
+def test_qwen_loads_first_detectors_close_and_frozen_detection_is_reused(image, tmp_path):
     first = tmp_path / str(uuid.uuid4())
     result = run_image(
         image,
@@ -60,9 +60,10 @@ def test_image_entry_point_unloads_before_caption_and_reuses_frozen_detection(im
         detector_factory=Detector,
         caption_loader=caption_loader,
     )
-    assert Detector.events == ["load-detectors", "close-detectors", "load-caption"]
+    # v4: the scene gate decides what detection asks, so Qwen is loaded first.
+    assert Detector.events == ["load-caption", "load-detectors", "close-detectors"]
     assert result["detection_forwards"] == FORWARDS
-    assert result["objects"][0]["bbox_2d"] == [0, 0, 32, 32]
+    assert result["objects"][0]["bbox"] == [0, 0, 32, 32]
     assert result["objects"][0]["status"] == "confirmed"
     assert result["caption"] == "Một người đứng."
     assert len(read(first / "detection/response.json")["result"]["forward_ledger"]) == FORWARDS
@@ -79,22 +80,18 @@ def test_image_entry_point_unloads_before_caption_and_reuses_frozen_detection(im
     assert Detector.events == ["load-caption"]
 
 
-def test_detection_failure_never_loads_qwen(image, tmp_path):
+def test_a_detection_failure_closes_the_detectors_and_is_archived(image, tmp_path):
     Detector.fail = True
     output = tmp_path / str(uuid.uuid4())
-
-    def forbidden(path):
-        pytest.fail("Qwen should not load")
-
     with pytest.raises(ValueError):
         run_image(
             image,
             tmp_path,
             output,
             detector_factory=Detector,
-            caption_loader=forbidden,
+            caption_loader=caption_loader,
         )
-    assert Detector.events == ["load-detectors", "close-detectors"]
+    assert Detector.events == ["load-caption", "load-detectors", "close-detectors"]
     assert read(output / "manifest.json")["status"] == "error"
     assert read(output / "response.json")["status"] == "error"
     assert (
@@ -115,6 +112,7 @@ def test_output_cannot_be_overwritten_and_different_image_cannot_reuse_detection
             tmp_path,
             tmp_path / str(uuid.uuid4()),
             detection_path=first / "detection/response.json",
+            caption_loader=caption_loader,
         )
 
 
@@ -143,7 +141,7 @@ def test_owl_adapter_uses_pinned_processor_api_and_original_image_coordinates(im
         pred_boxes=torch.tensor([[[0.5, 0.5, 0.2, 0.2]]]),
     )
     events = []
-    thresholds = PROFILES["v3"]["detection"]["thresholds"]
+    thresholds = PROFILES["v4"]["detection"]["thresholds"]
     result = backend.detect("owlv2", Image.open(image), "person", thresholds, events.append)
     assert events == ["started", "completed"]
     assert result["text_labels"] == ["person"]

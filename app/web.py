@@ -28,19 +28,6 @@ GROUP_TITLES = {g: v[:1].upper() + v[1:] for g, v in GROUP_VI.items()}
 STAGES = [
     "queued",
     "normalize",
-    "detect",
-    "select",
-    "load_caption",
-    "verify",
-    "describe",
-    "relate",
-    "write",
-    "check",
-    "done",
-]
-V4_STAGES = [
-    "queued",
-    "normalize",
     "load_caption",
     "gate",
     "detect",
@@ -54,8 +41,8 @@ V4_STAGES = [
 
 def stages_of(profile):
     """The stages a profile's jobs go through, in order."""
-    visual = PROFILES[profile]["caption"]["visual"]  # unknown profile -> KeyError
-    return list(V4_STAGES if visual == "v4" else STAGES)
+    PROFILES[profile]  # unknown profile -> KeyError
+    return list(STAGES)
 
 
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
@@ -246,7 +233,7 @@ def create_app(engine, root):
             "fields": FIELD_VI,
             "scene_fields": list(SCENE_FIELDS),
             "detectors": {name: MODELS[name]["title"] for name in GROUNDING_MODELS},
-            "stages": list(dict.fromkeys(STAGES + V4_STAGES)),
+            "stages": list(STAGES),
             "profile_stages": {name: stages_of(name) for name in PROFILES},
             "max_upload_bytes": limits.max_upload_bytes,
         }

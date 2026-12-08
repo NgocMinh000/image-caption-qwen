@@ -7,16 +7,16 @@
     python scripts/evaluate.py run --dataset eval-data/coco-200 --system baseline \
         --output eval-runs/baseline
     python scripts/evaluate.py run --dataset eval-data/coco-200 --system pipeline \
-        --profile v3 --output eval-runs/v3
+        --profile v4 --output eval-runs/v4
     # Detector only, Grounding DINO vs LLMDet behind the same profile (boxes, no Qwen)
     python scripts/evaluate.py run --dataset eval-data/coco-200 --system detector \
-        --profile v3 --output eval-runs/det-dino
+        --profile v4 --output eval-runs/det-dino
     python scripts/evaluate.py run --dataset eval-data/coco-200 --system detector \
-        --profile v3 --detector llmdet_tiny --output eval-runs/det-llmdet-tiny
+        --profile v4 --detector llmdet_tiny --output eval-runs/det-llmdet-tiny
 
     # 3. Score and compare (CPU)
     python scripts/evaluate.py score --dataset eval-data/coco-200 \
-        eval-runs/baseline eval-runs/v3
+        eval-runs/baseline eval-runs/v4
     python scripts/evaluate.py score --dataset eval-data/coco-200 \
         eval-runs/det-dino eval-runs/det-llmdet-tiny
 """

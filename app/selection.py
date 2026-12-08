@@ -1,6 +1,5 @@
-"""Choose which detector boxes reach the caption model, and merge results back."""
+"""Choose which detector boxes reach the caption model."""
 
-import copy
 import math
 
 from app.caption import CaptionError
@@ -157,25 +156,6 @@ def select_regions(
             people += family == "person"
     kept.sort()
     return [objects[i] for i in kept], skipped
-
-
-def merge_objects(source_objects, verified, skipped):
-    """Every detector object appears once: verified fields, or the reason it was skipped."""
-    by_id = {obj["id"]: obj for obj in verified}
-    reasons = {row["id"]: row for row in skipped}
-    merged = []
-    for obj in source_objects:
-        if obj["id"] in by_id:
-            merged.append({**copy.deepcopy(obj), **by_id[obj["id"]]})
-        else:
-            merged.append(
-                {
-                    **copy.deepcopy(obj),
-                    "status": "not_captioned",
-                    "not_captioned": reasons.get(obj["id"], {"reason": "unknown"}),
-                }
-            )
-    return merged
 
 
 def evidence(objects, width, height):

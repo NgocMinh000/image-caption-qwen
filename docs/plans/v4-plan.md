@@ -176,6 +176,12 @@ v1, v2 đã được xoá trước (08/12/2026). Còn lại:
 
 **Xong khi:** bộ kiểm thử và ruff đều qua, README chỉ còn mô tả v4.
 
+**Đã làm (08/12/2026):**
+- Xoá `app/staged.py`, `evaluation/field.py` (đáp án v1), `selection.merge_objects`, `results.split`, `constrained.SlotTemplate`/`parse_slots`, `naming.head`, profile v3 và các override chỉ v3 dùng (`accept`, `agree`, `relation_accept`, `permutations`, `open_naming`). Cấu hình detector nằm ở `profiles.DETECTION`.
+- `DEFAULT_PROFILE = "v4"`. `pipeline.run_image` chỉ còn v4 và `detect`; web chỉ còn các bước của v4 và bỏ khung tương tác; `score_field.py` chỉ nhận đáp án version 2; `evaluate.py`, `run_field.py`, README nói về v4.
+- `results.all_objects` và `field_v4` vẫn đọc được kết quả v3 đã lưu, để chấm mốc v3 (commit `de8b483`) theo phát hiện vật.
+- Test v3 chuyển sang v4: `person_backend` là `EnumBackend`; Qwen nạp trước detector nên test thứ tự nạp đổi theo. Xoá `research-output-quality.md`, `p0-results-and-answer-key.md`, `p1-p5-staged.md`.
+
 ## Thứ tự và phụ thuộc
 
 G0 → G1 → G2 và G3 (làm song song được) → G4 → G5 → G6 → G7.

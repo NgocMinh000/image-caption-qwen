@@ -14,19 +14,19 @@ from tests.tests_support import EchoDetector, person_backend, wait
 
 
 def test_profiles_validate_overrides():
-    profile = resolve("v3", {"threshold": 0.4, "max_regions": 8})
+    profile = resolve("v4", {"threshold": 0.4, "max_regions": 8})
     assert profile["detection"]["thresholds"]["threshold"] == 0.4
     assert profile["selection"]["max_regions"] == 8
-    assert PROFILES["v3"]["detection"]["thresholds"]["threshold"] == 0.30  # not mutated
+    assert PROFILES["v4"]["detection"]["thresholds"]["threshold"] == 0.30  # not mutated
     for bad in ({"threshold": 2}, {"max_regions": 0}, {"colour": 1}, {"thinking": True}):
         with pytest.raises(ValueError):
-            resolve("v3", bad)
+            resolve("v4", bad)
     with pytest.raises(ValueError):
         resolve("v2")
 
 
 def test_forward_plans_keep_the_six_groups():
-    plan = plan_forwards(PROFILES["v3"]["detection"])
+    plan = plan_forwards(PROFILES["v4"]["detection"])
     dino = [f for f in plan if f["source"] == "dino"]
     assert all(len(f["labels"]) <= 12 for f in dino)
     assert sorted(label for f in dino for label in f["labels"]) == sorted(
@@ -92,11 +92,11 @@ def test_detection_runs_planned_forwards(tmp_path):
 
     image = Image.new("RGB", (64, 48))
     progress = {}
-    result = detect_image(image, {}, Recorder(None), PROFILES["v3"]["detection"], progress)
+    result = detect_image(image, {}, Recorder(None), PROFILES["v4"]["detection"], progress)
     assert (
         result["detection_forwards"]
         == len(calls)
-        == len(plan_forwards(PROFILES["v3"]["detection"]))
+        == len(plan_forwards(PROFILES["v4"]["detection"]))
     )
     assert calls[-1][:2] == ("owlv2", "all")
     assert [o["label"] for o in result["objects"]] == ["person"]
@@ -131,21 +131,21 @@ def test_web_lab_runs_jobs_and_keeps_history(tmp_path):
     client = TestClient(create_app(engine, tmp_path / "web"))
     assert client.get("/").status_code == 200
     config = client.get("/api/config").json()
-    assert set(config["groups"]) == set(GROUP_LABELS) and config["default_profile"] == "v3"
+    assert set(config["groups"]) == set(GROUP_LABELS) and config["default_profile"] == "v4"
 
     data = io.BytesIO()
     Image.new("RGB", (96, 64), "white").save(data, "PNG")
     jobs = []
     for threshold in (0.4, None):
-        tuned = {"v3": {"threshold": threshold}} if threshold else {}
+        tuned = {"v4": {"threshold": threshold}} if threshold else {}
         reply = client.post(
             "/api/jobs",
             files={"image": ("scene.png", data.getvalue(), "image/png")},
-            data={"profiles": "v3", "overrides": json.dumps(tuned)},
+            data={"profiles": "v4", "overrides": json.dumps(tuned)},
         )
         assert reply.status_code == 200
         jobs += reply.json()["jobs"]
-    assert [j["profile"] for j in jobs] == ["v3", "v3"]
+    assert [j["profile"] for j in jobs] == ["v4", "v4"]
     done = [wait(client, j["id"]) for j in jobs]
     assert [d["status"] for d in done] == ["ok", "ok"]
     assert len(loads) == 1  # Qwen stays loaded between jobs
@@ -167,7 +167,7 @@ def test_web_lab_runs_jobs_and_keeps_history(tmp_path):
     bad = client.post(
         "/api/jobs",
         files={"image": ("x.png", data.getvalue(), "image/png")},
-        data={"profiles": "v3", "overrides": json.dumps({"v3": {"threshold": 5}})},
+        data={"profiles": "v4", "overrides": json.dumps({"v4": {"threshold": 5}})},
     )
     assert bad.status_code == 422
     wrong_type = client.post("/api/jobs", files={"image": ("x.txt", b"hi", "text/plain")})
@@ -231,7 +231,7 @@ def test_selection_drops_specks_and_weighs_area():
 
 
 def test_caption_prefix_is_stripped_and_recorded():
-    from app.staged import strip_caption_prefix
+    from app.caption_text import strip_caption_prefix
 
     repairs = []
     assert strip_caption_prefix("Ảnh 1: một người đi xe đạp.", repairs) == "Một người đi xe đạp."

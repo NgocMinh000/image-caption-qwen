@@ -235,7 +235,7 @@ def test_text_regions_and_traces_have_their_own_caps():
 
 # --- detector plan ------------------------------------------------------------------
 def test_cctv_detector_plan_leaves_out_close_up_traces():
-    config = PROFILES["v3"]["detection"]
+    config = PROFILES["v4"]["detection"]
     everything = {x for f in plan_forwards(config) for x in f["labels"]}
     cctv = {x for f in plan_forwards(config, "cctv") for x in f["labels"]}
     assert everything - cctv == {

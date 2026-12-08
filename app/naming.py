@@ -155,21 +155,6 @@ def resolve(name):
     return _TERMS[term]
 
 
-def head(text, window=3):
-    """("label", x) | ("outside", term) | (None, None) for the subject of a description.
-
-    The first known phrase that starts within the first `window` words: "Túi xách màu
-    nâu, đeo trên vai người" is a handbag, "Một em gái mặc áo trắng" a person, while
-    resolve() would pick the longest phrase anywhere (here "áo" or "túi xách").
-    """
-    text = " ".join((text or "").lower().split())
-    limit = len(" ".join(text.split(" ")[:window]))
-    match = _PATTERN.search(text)
-    if match is None or match.start() >= limit:
-        return None, None
-    return _TERMS[match.group(0)]
-
-
 def terms(text):
     """Every known phrase in `text`, leftmost-longest, as (phrase, kind, value)."""
     text = " ".join((text or "").lower().split())

@@ -53,19 +53,15 @@ const STAGE = {
   gate: "Cổng ảnh",
   ground: "Qwen grounding",
   verify: "Kiểm chứng vùng",
-  describe: "Mô tả vùng",
-  relate: "Tương tác",
   write: "Viết caption",
-  check: "Soát caption",
   done: "Xong",
 };
 const STAGE_COLOR = {
   queued: "#cfccc3", normalize: "#94a3b8", detect: "#0d6b5e", select: "#64748b",
   load_caption: "#a8a29e", gate: "#be185d", ground: "#ca8a04",
-  verify: "#2563eb", describe: "#b45309", relate: "#7c3aed", write: "#0e7490", check: "#15803d",
+  verify: "#2563eb", write: "#0e7490",
 };
 const PROFILE_DESC = {
-  v3: "Kiểm chứng từng vùng bằng chấm điểm đáp án, mô tả từng vùng, tương tác theo cặp, caption viết sau cùng rồi soát lại.",
   v4: "Cổng ảnh, detector + Qwen grounding, mỗi vật một JSON có ràng buộc (lớp và thuộc tính), caption viết từ JSON rồi soát bằng code.",
 };
 const FILTERS = {
@@ -474,7 +470,6 @@ function renderResult() {
   renderGroupChips(objects);
   renderStatusFilter();
   renderObjects();
-  renderRelations(result);
   renderTech(result);
 }
 
@@ -595,24 +590,6 @@ function bindViewer() {
   $("show-labels").addEventListener("change", renderBoxes);
   $("show-hidden").addEventListener("change", renderResult);
   $("drawer-close").addEventListener("click", closeDrawer);
-}
-
-function renderRelations(result) {
-  const relations = result?.relations || [];
-  $("relations-wrap").hidden = !result || isV4(result);
-  if (!relations.length) {
-    $("relations").replaceChildren(h("li", { class: "note", text: "Không có tương tác được ghi nhận." }));
-    return;
-  }
-  const byId = Object.fromEntries([...(result.objects || []), ...(result.candidates || [])].map((o) => [o.id, o]));
-  const ref = (id) => h("button", {
-    type: "button", class: "ref", text: byId[id]?.name_vi || id,
-    onmouseenter: () => setFocus(id), onmouseleave: () => setFocus(null), onclick: () => openDrawer(id),
-  });
-  $("relations").replaceChildren(...relations.map((r) => h("li", { class: "relation" },
-    h("span", { class: "relation__line" }, ref(r.subject_id), h("span", { class: "relation__pred", text: r.predicate_vi }), ref(r.object_id),
-      h("span", { class: "badge", style: { "--sc": statusColor(r.status) }, text: STATUS[r.status] || r.status })),
-    r.evidence_vi ? h("span", { class: "relation__ev", text: r.evidence_vi }) : null)));
 }
 
 function renderTech(result) {

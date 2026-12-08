@@ -1,8 +1,10 @@
-"""Qwen3.5 runtime for the staged profile: load the pinned checkpoint, score, write.
+"""Qwen3.5 runtime: load the pinned checkpoint, score, write.
 
-Two primitives serve every question app/staged.py asks: `letter_probabilities`
-(one forward, the probability of each answer letter) and `write` (a short greedy
-answer, optionally forced into a template by app/constrained.py). Thinking is off.
+`write` gives a short greedy answer, or with an EnumTemplate (app/constrained.py) a
+JSON object of enum values by jump-forward decoding: every question v4 asks.
+`letter_probabilities` (one forward, the probability of each answer letter) is kept
+for scripts/benchmark_qwen.py. Thinking is off. The dtype follows the GPU: BF16 from
+compute capability 8, FP16 below (QWEN_DTYPE overrides).
 """
 
 import hashlib
@@ -317,7 +319,6 @@ class QwenBackend:
     def write(self, content, system, max_new_tokens, answer_prefix="", template=None, config=None):
         """Greedy short answer. `template` forces a format:
 
-        {"slots": [...]}            constrained.SlotTemplate, "Name: value" lines;
         {"next_field": callable}    constrained.EnumTemplate, a JSON object of enum
                                     values; the answer then has "fields",
                                     {field: {"value", "p"}}.
@@ -327,25 +328,12 @@ class QwenBackend:
         import torch
         from transformers import LogitsProcessorList, StoppingCriteriaList
 
-        from app.constrained import SlotTemplate
-
         config = config or {}
         inputs = self.move(self.prepare_turn(content, system, answer_prefix))
         length = int(inputs["input_ids"].shape[1])
         processors = LogitsProcessorList()
         if template and "next_field" in template:
             return self.write_enum(inputs, length, template, answer_prefix)
-        if template:
-            slots = SlotTemplate(
-                self.processor.tokenizer,
-                length,
-                template["slots"],
-                self.stop_ids(),
-                template.get("max_value_tokens", 16),
-            )
-            processors.append(slots)
-            # The template ends the turn itself; the budget only has to let it.
-            max_new_tokens = max(max_new_tokens, slots.budget)
         if config.get("block_cjk"):
             processors.append(BlockTokens(cjk_token_ids(self.processor.tokenizer)))
         stopping = answer_limit(length, max_new_tokens)

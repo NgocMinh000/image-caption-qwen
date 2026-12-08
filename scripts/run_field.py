@@ -1,9 +1,9 @@
 """Caption a folder of field photos, one CLI process per image, for score_field.py.
 
-  python scripts/run_field.py --images eval-data/field-20/images --profile v3 \
-      --output eval-runs/field-v3
+  python scripts/run_field.py --images eval-data/field-20/images --profile v4 \
+      --output eval-runs/field-v4
   python scripts/score_field.py score --key eval-data/field-20/answer-key.json \
-      --results eval-runs/field-v3 --out eval-runs/field-v3/score.json
+      --results eval-runs/field-v4 --out eval-runs/field-v4/score.json
 
 Each image runs `python -m app caption` in its own process, so detectors and Qwen
 load and unload as in a single run and an 8 GB GPU never holds all three. The

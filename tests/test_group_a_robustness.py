@@ -8,7 +8,7 @@ from PIL import Image
 
 from app.caption import CaptionSettings, prepare_image
 from app.profiles import PROFILES
-from app.selection import merge_objects, select_regions
+from app.selection import select_regions
 from app.storage import read
 from tests.tests_support import person_backend
 
@@ -39,10 +39,6 @@ def test_selection_caps_at_31_by_score():
     assert len(selected) == 31
     assert {o["id"] for o in selected} == {f"p{i:02d}" for i in range(9, 40)}
     assert all(s["reason"] == "region_limit" for s in skipped) and len(skipped) == 9
-    merged = merge_objects(objects, [{"id": "p39", "status": "confirmed"}], skipped)
-    assert len(merged) == 40
-    assert merged[0]["status"] == "not_captioned"
-    assert merged[0]["not_captioned"]["reason"] == "region_limit"
 
 
 class CrowdDetector:
@@ -73,14 +69,12 @@ def test_crowded_scene_is_captioned_with_skipped_ids_recorded(tmp_path):
     Image.new("RGB", (960, 200), "white").save(path)
     backend = person_backend()
     result = run_image_with(path, tmp_path, backend)
-    cap = PROFILES["v3"]["selection"]["max_people"]
+    cap = PROFILES["v4"]["selection"]["max_people"]
     assert len(result["objects"]) == cap
-    statuses = [o["status"] for o in result["candidates"]]
-    assert statuses == ["not_captioned"] * (40 - cap)
-    assert all("category" not in o for o in result["candidates"])
-    assert result["groups"]["person"] == [o["id"] for o in result["objects"]]
-    reasons = {s["reason"] for s in result["region_selection"]["skipped"]}
-    assert reasons == {"region_limit"}
+    assert all(o["class"] == "person" for o in result["objects"])
+    assert [o["status"] for o in result["candidates"]] == ["not_checked"] * (40 - cap)
+    assert {o["reason"] for o in result["candidates"]} == {"region_limit"}
+    assert result["usage"]["object"] == cap
 
 
 def run_image_with(path, root, backend):
@@ -128,7 +122,7 @@ def test_pipeline_archive_records_selection(tmp_path):
     Image.new("RGB", (960, 200), "white").save(path)
     run_image_with(path, tmp_path, person_backend())
     (frozen,) = tmp_path.glob("*/caption/*/frozen-source.json")
-    assert len(read(frozen)["skipped"]) == 40 - PROFILES["v3"]["selection"]["max_people"]
+    assert len(read(frozen)["detection"]["objects"]) == 40
 
 
 def test_sixteen_bit_grayscale_keeps_its_tones():

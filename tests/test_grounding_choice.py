@@ -45,10 +45,10 @@ def test_profiles_default_to_dino_and_accept_a_detector_override():
     for name in PROFILES:
         assert resolve(name)["detection"]["grounding"] == "dino"
         assert resolve(name, {"detector": "llmdet_tiny"})["detection"]["grounding"] == "llmdet_tiny"
-    assert resolve("v3", {"detector": None})["detection"]["grounding"] == "dino"
+    assert resolve("v4", {"detector": None})["detection"]["grounding"] == "dino"
     with pytest.raises(ValueError, match="detector must be one of"):
-        resolve("v3", {"detector": "yolo"})
-    assert PROFILES["v3"]["detection"]["grounding"] == "dino"  # resolve copies
+        resolve("v4", {"detector": "yolo"})
+    assert PROFILES["v4"]["detection"]["grounding"] == "dino"  # resolve copies
 
 
 class Recording(EchoDetector):
@@ -71,7 +71,7 @@ def test_pipeline_hands_the_profile_detector_to_the_factory(tmp_path):
         tmp_path / "runs" / str(uuid.uuid4()),
         detect_only=True,
         detector_factory=Recording,
-        profile="v3",
+        profile="v4",
         overrides={"detector": "llmdet_tiny"},
     )
     assert Recording.made == ["llmdet_tiny"]
@@ -83,7 +83,7 @@ def test_pipeline_hands_the_profile_detector_to_the_factory(tmp_path):
         tmp_path / "runs" / str(uuid.uuid4()),
         detect_only=True,
         detector_factory=Recording,
-        profile="v3",
+        profile="v4",
     )
     assert Recording.made == ["llmdet_tiny", "dino"]
 
@@ -250,7 +250,7 @@ def test_grounding_backend_runs_an_mm_grounding_dino_checkpoint(tmp_path):
     from app.grounding_backend import GroundingBackend
     from app.profiles import PROFILES
 
-    thresholds = PROFILES["v3"]["detection"]["thresholds"]
+    thresholds = PROFILES["v4"]["detection"]["thresholds"]
 
     path = tmp_path / "mm"
     files = tiny_mm_grounding_dino(path)
@@ -368,12 +368,12 @@ def test_merge_grounding_keeps_one_box_per_object_and_its_other_labels():
 
 
 def test_llmdet_preset_merges_boxes_and_explicit_thresholds_win():
-    llmdet = resolve("v3", {"detector": "llmdet_tiny"})["detection"]
+    llmdet = resolve("v4", {"detector": "llmdet_tiny"})["detection"]
     assert llmdet["grounding_merge_iou"] == 0.8
-    assert "grounding_merge_iou" not in resolve("v3")["detection"]
-    assert "grounding_merge_iou" not in resolve("v3", {"detector": "dino"})["detection"]
+    assert "grounding_merge_iou" not in resolve("v4")["detection"]
+    assert "grounding_merge_iou" not in resolve("v4", {"detector": "dino"})["detection"]
     # Overrides apply after the preset, in whatever order they were given.
-    chosen = resolve("v3", {"threshold": 0.42, "detector": "llmdet_base"})["detection"]
+    chosen = resolve("v4", {"threshold": 0.42, "detector": "llmdet_base"})["detection"]
     assert chosen["thresholds"]["threshold"] == 0.42 and chosen["grounding"] == "llmdet_base"
 
 
@@ -400,7 +400,7 @@ def test_detect_image_lists_merged_labels_as_alternatives():
 
     from app.grounding_catalog import GROUP_LABELS
 
-    config = resolve("v3", {"detector": "llmdet_tiny"})["detection"]
+    config = resolve("v4", {"detector": "llmdet_tiny"})["detection"]
     progress = {}
     image = Image.new("RGB", (400, 300))
     result = detect_image(image, {"width": 400, "height": 300}, Chunked(), config, progress)
@@ -415,13 +415,14 @@ def test_web_lists_detectors_and_runs_one(tmp_path):
 
     from app.engine import Engine
     from app.web import create_app
-    from tests.tests_support import wait
-
-    def no_qwen(path):
-        raise RuntimeError("caption model not needed here")
+    from tests.tests_support import person_backend, wait
 
     Recording.made = []
-    engine = Engine(tmp_path / "models", detector_factory=Recording, caption_loader=no_qwen)
+    engine = Engine(
+        tmp_path / "models",
+        detector_factory=Recording,
+        caption_loader=lambda path: person_backend(),
+    )
     client = TestClient(create_app(engine, tmp_path / "web"))
     config = client.get("/api/config").json()
     assert list(config["detectors"]) == list(GROUNDING_MODELS)
@@ -433,14 +434,13 @@ def test_web_lists_detectors_and_runs_one(tmp_path):
     reply = client.post(
         "/api/jobs",
         files={"image": ("scene.png", data.getvalue(), "image/png")},
-        data={"profiles": "v3", "overrides": json.dumps({"v3": {"detector": "nope"}})},
+        data={"profiles": "v4", "overrides": json.dumps({"v4": {"detector": "nope"}})},
     )
     assert reply.status_code == 422
-    # The job stops at the caption step; detection, and the checkpoint behind it, is done.
     reply = client.post(
         "/api/jobs",
         files={"image": ("scene.png", data.getvalue(), "image/png")},
-        data={"profiles": "v3", "overrides": json.dumps({"v3": {"detector": "llmdet_base"}})},
+        data={"profiles": "v4", "overrides": json.dumps({"v4": {"detector": "llmdet_base"}})},
     )
     assert reply.status_code == 200
     done = wait(client, reply.json()["jobs"][0]["id"])
