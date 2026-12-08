@@ -177,4 +177,24 @@ Có thể bắt đầu G6.3–G6.4 (bộ chấm và nháp đáp án) ngay sau G1
 
 ## Số đo
 
-(điền sau G0, G4, G6)
+### G0 (08/12/2026, Tesla V100-SXM2-32GB)
+
+**Runtime.**
+- V100 không có BF16 phần cứng, nên chạy **FP16**: `runtime_dtype` chọn BF16 khi compute capability ≥ 8, còn lại FP16; ép bằng `QWEN_DTYPE`.
+- FP16 khớp FP32 trên cùng input: top-5 token trùng, KL ≈ 4·10⁻⁶, không có giá trị vô hạn.
+- Processor và tokenizer dạng Transformers 5.3 nạp được với commit đang ghim.
+- Server không có trình biên dịch C, nên `USE_HUB_KERNELS=NO`: Gated DeltaNet và causal conv1d chạy bằng PyTorch thuần (đúng nhưng chậm hơn).
+- Qwen 4B FP16 chiếm 8,55 GiB VRAM, nạp trong 8,6 s.
+
+**Thang toạ độ** (`probe_coordinates.py`, 6 cảnh tổng hợp, 24 hình chữ nhật, non-thinking):
+
+| | abliterated (ghim) | `Qwen/Qwen3.5-4B` gốc |
+|---|---|---|
+| Model ghi box: IoU trung bình theo thang 0–1000 | 0,30 (7/24 ≥ 0,5) | 0,37 (8/24) |
+| … theo pixel ảnh đã resize | 0,11 | 0,09 |
+| Đọc box trong prompt, JSON 0–1000 | 1,00 | 1,00 |
+| Đọc box trong prompt, pixel gốc | 0,54 | 0,54 |
+
+- Thang là **0–1000**, cả khi ghi lẫn khi đọc box.
+- Model đặt tâm gần đúng, nhưng các box trong một cảnh thường cùng một kích thước (ví dụ 185×350 cho cả 4 hình). Box của Qwen vì thế chỉ là đề xuất vùng thô; phải đo trên ảnh thật (`benchmark_qwen.py`) mới quyết định được G2.
+- Bản abliterated và bản gốc gần như nhau, nên abliteration không phải nguyên nhân.

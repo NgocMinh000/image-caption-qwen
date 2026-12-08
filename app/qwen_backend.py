@@ -109,8 +109,36 @@ def configure_stop_tokens(model, tokenizer):
     return stops
 
 
+DTYPES = ("bfloat16", "float16")
+
+
+def runtime_dtype(capability=None, requested=None):
+    """The compute dtype: QWEN_DTYPE if set, else BF16 on GPUs with BF16 hardware.
+
+    Volta (V100, compute capability 7.x) has no BF16 units: torch emulates BF16 there,
+    slowly, and reports it as supported. FP16 runs on its tensor cores instead.
+    """
+    import os
+
+    requested = requested if requested is not None else os.environ.get("QWEN_DTYPE")
+    if requested:
+        if requested not in DTYPES:
+            raise ValueError(f"QWEN_DTYPE must be one of {', '.join(DTYPES)}")
+        return requested
+    if capability is None:
+        import torch
+
+        capability = torch.cuda.get_device_capability()
+    return "bfloat16" if capability[0] >= 8 else "float16"
+
+
 def load_runtime(model_path):
     """Fail closed on wrong checkpoint/runtime. All assets must already be local."""
+    import os
+
+    # Hub kernels (fla for Gated DeltaNet) are Triton code built on first use; servers
+    # without a C compiler cannot build them, and the PyTorch path gives the same answer.
+    os.environ.setdefault("USE_HUB_KERNELS", "NO")
     import torch
     from transformers import AutoConfig, AutoProcessor, Qwen3_5ForConditionalGeneration
 
@@ -133,11 +161,10 @@ def load_runtime(model_path):
     ) or getattr(v, "deepstack_visual_indexes", []):
         raise ValueError("Checkpoint architecture differs from the audited Huihui profile")
     if not torch.cuda.is_available():
-        raise ValueError(
-            "Real-checkpoint runner requires CUDA/BF16; CPU is for tiny-model tests only"
-        )
-    if not torch.cuda.is_bf16_supported():
-        raise ValueError("CUDA device does not support the required BF16 profile")
+        raise ValueError("Real-checkpoint runner requires CUDA; CPU is for tiny-model tests only")
+    dtype = runtime_dtype()
+    if dtype == "bfloat16" and not torch.cuda.is_bf16_supported():
+        raise ValueError("CUDA device does not support BF16; set QWEN_DTYPE=float16")
     processor = AutoProcessor.from_pretrained(
         model_path,
         local_files_only=True,
@@ -151,7 +178,7 @@ def load_runtime(model_path):
             local_files_only=True,
             trust_remote_code=False,
             use_safetensors=True,
-            dtype=torch.bfloat16,
+            dtype=getattr(torch, dtype),
             attn_implementation="sdpa",
         )
         .to("cuda")
@@ -198,7 +225,7 @@ def load_runtime(model_path):
         },
         "asset_hashes": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in assets},
         "weights_frozen": True,
-        "dtype": "bfloat16",
+        "dtype": dtype,
         "attention": "sdpa",
         "stop_token_ids": list(model.generation_config.eos_token_id),
     }
