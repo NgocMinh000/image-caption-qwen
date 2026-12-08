@@ -177,9 +177,9 @@ class DetectionBackend:
 def plan_forwards(config):
     """The detector forwards a detection profile makes, in order.
 
-    v1: per group one DINO sentence of every label and one OWLv2 forward (12 in all).
-    v2: DINO prompts of at most `dino_chunk` labels within a group; OWLv2 once with
-    every label, since it scores each text query independently.
+    DINO prompts of at most `dino_chunk` labels within a group (all of them without
+    it); OWLv2 once with every label when `owl_single_forward`, since it scores each
+    text query independently, else once per group.
     """
     plan = []
     for group, labels in GROUP_LABELS.items():

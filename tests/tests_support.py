@@ -1,6 +1,7 @@
 """Model substitutes shared by pipeline tests."""
 
 import re
+import time
 
 
 class StagedBackend:
@@ -61,40 +62,76 @@ class EchoDetector:
         return {"boxes": [[0, 0, 32, 32]], "scores": [0.9], "text_labels": ["person"]}
 
 
-class ParityCaption:
-    def __init__(self, manifest=None, fail=False):
-        self.manifest = manifest or {"checkpoint": {"repo_id": "fixture"}}
-        self.fail = fail
-        self.parity_calls = 0
-        self.parity_verified = False
+def person_backend():
+    """A staged model that confirms a person and writes a one-sentence caption."""
+    from app.staged import option_text
 
-    def verify_native_parity(self, image):
-        self.parity_calls += 1
-        if self.fail:
-            raise ValueError("Native processor assembly parity failed: input_ids")
-        self.parity_verified = True
-        return {"native_inputs_equal": True, "argmax_equal": True}
+    return StagedBackend(
+        prefer=[option_text("person")],
+        texts={"person": "Người: đàn ông", "Viết 1 đến 3 câu": "Một người đứng."},
+    )
 
-    def caption_crops(self, image, rows, attempt, config, on_event=None):
-        self.crop_calls = getattr(self, "crop_calls", 0) + 1
-        return self.answer(rows)
 
-    def caption(self, image, rows, attempt):
-        assert self.parity_verified
-        return self.answer(rows)
+def wait(client, job_id):
+    """Poll the web lab until a job ends."""
+    for _ in range(200):
+        body = client.get(f"/api/jobs/{job_id}").json()
+        if body["status"] in ("ok", "error"):
+            return body
+        time.sleep(0.02)
+    raise AssertionError("job did not finish")
 
-    def answer(self, rows):
-        return {
-            "caption": "Người.",
-            "relations": [],
-            "objects": [
-                {
-                    "id": r["id"],
-                    "name_vi": "Người",
-                    "description_vi": "Người.",
-                    "status": "confirmed",
-                    "duplicate_of": None,
-                }
-                for r in rows
-            ],
-        }
+
+def tiny_model(real_tokens=False):
+    """A random two-layer Qwen3.5 on the pinned Transformers modules; no download."""
+    import torch
+    from transformers import Qwen3_5Config, Qwen3_5ForConditionalGeneration
+
+    torch.manual_seed(42)
+    config = Qwen3_5Config(
+        image_token_id=240,
+        video_token_id=241,
+        vision_start_token_id=242,
+        vision_end_token_id=243,
+        text_config={
+            "vocab_size": 256,
+            "hidden_size": 64,
+            "intermediate_size": 96,
+            "num_hidden_layers": 2,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 2,
+            "head_dim": 16,
+            "layer_types": ["linear_attention", "full_attention"],
+            "linear_key_head_dim": 16,
+            "linear_value_head_dim": 16,
+            "linear_num_key_heads": 2,
+            "linear_num_value_heads": 2,
+            "rope_parameters": {
+                "rope_type": "default",
+                "rope_theta": 10000,
+                "partial_rotary_factor": 0.5,
+                "mrope_section": [1, 1, 2],
+                "mrope_interleaved": True,
+            },
+            "pad_token_id": 0,
+            "eos_token_id": None,
+        },
+        vision_config={
+            "depth": 1,
+            "hidden_size": 32,
+            "intermediate_size": 48,
+            "num_heads": 4,
+            "patch_size": 16,
+            "spatial_merge_size": 2,
+            "temporal_patch_size": 2,
+            "out_hidden_size": 64,
+            "num_position_embeddings": 16,
+        },
+    )
+    if real_tokens:
+        config.image_token_id = 248056
+        config.video_token_id = 248057
+        config.vision_start_token_id = 248053
+        config.vision_end_token_id = 248054
+        config.text_config.vocab_size = 248320
+    return Qwen3_5ForConditionalGeneration(config).eval().requires_grad_(False)

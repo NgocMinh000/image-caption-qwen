@@ -104,7 +104,7 @@ Bảng màu cố định: black, white, gray, red, orange, yellow, green, blue, 
 
 ## 6. Ảnh hưởng tới code hiện có
 
-- Profile v1, v2, v3 và code riêng của chúng bị xoá. Một số phần được giữ lại để v4 dùng: detector, kiểm chứng trắc nghiệm, crop, ép mẫu khi sinh, lọc chữ đọc từ ảnh.
+- Profile v1, v2 và code riêng của chúng đã bị xoá (08/12/2026); v3 bị xoá ở G7. Một số phần được giữ lại để v4 dùng: detector, kiểm chứng trắc nghiệm, crop, ép mẫu khi sinh, lọc chữ đọc từ ảnh.
 - Bước `relate` và phần soát hành động trong caption (commit `55b52b9`) bị bỏ, vì không còn quan hệ đã xác nhận để đối chiếu.
 - `evaluation/field.py` và `scripts/score_field.py` cần chấm thêm:
   - thuộc tính (độ chính xác khi model không trả `unknown`, và coverage);

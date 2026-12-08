@@ -1,6 +1,6 @@
 """v3: verify each region on its own, then describe, relate, write and check the caption.
 
-The v2 profile asked one generation to verify, name and describe up to 12 regions,
+The former v2 profile asked one generation to verify, name and describe up to 12 regions,
 find interactions and write the caption, all as one JSON. A 2B model drifts in such
 a long answer: an invented entry at R9 shifted every later description onto the
 next box, people borrowed the previous person's clothes, relations never came, and
@@ -45,7 +45,6 @@ from PIL import Image, ImageDraw
 
 from app import crops
 from app.constrained import parse_slots
-from app.grounded_scene import strip_caption_prefix
 from app.grounding_catalog import CONCEPT_FAMILIES, LABEL_GROUP, LABEL_VI
 from app.naming import VERB_LIKE, head, resolve, strip_read_text, terms
 from app.selection import APPAREL, contained
@@ -1090,6 +1089,18 @@ def write_caption(ask, views, objects, relations, boxes, config):
     text = ask.write([views.scene], prompt, config["caption_max_tokens"], "caption")
     caption, removed = clean_caption(text)
     return caption, removed, facts, counts
+
+
+CAPTION_PREFIX = re.compile(r"^(?:(?:ảnh|hình)\s*\d+|toàn cảnh)\s*[:.\-–]\s*", re.I)
+
+
+def strip_caption_prefix(caption, repairs):
+    """Drop a leading "Ảnh 1:" / "Toàn cảnh:" the model copies from the prompt."""
+    cleaned = CAPTION_PREFIX.sub("", caption, count=1)
+    if cleaned != caption:
+        repairs.append("stripped_caption_prefix")
+        cleaned = cleaned[:1].upper() + cleaned[1:]
+    return cleaned
 
 
 def clean_caption(text):

@@ -37,9 +37,6 @@ STAGES = [
     "detect",
     "select",
     "load_caption",
-    "encode",
-    "generate",
-    "validate",
     "verify",
     "describe",
     "relate",
@@ -47,14 +44,12 @@ STAGES = [
     "check",
     "done",
 ]
-ONE_PASS = ("encode", "generate", "validate")
-STAGED = ("verify", "describe", "relate", "write", "check")
 
 
 def stages_of(profile):
-    """The stages a profile's jobs go through, in order."""
-    skip = ONE_PASS if PROFILES[profile]["caption"]["visual"] == "staged" else STAGED
-    return [stage for stage in STAGES if stage not in skip]
+    """The stages a profile's jobs go through, in order (every profile is staged)."""
+    PROFILES[profile]  # unknown profile -> KeyError
+    return list(STAGES)
 
 
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
@@ -227,7 +222,6 @@ def create_app(engine, root):
                     "title": p["title"],
                     "thresholds": p["detection"]["thresholds"],
                     "max_regions": p["selection"]["max_regions"],
-                    "thinking": p["caption"]["thinking"],
                     "visual": p["caption"]["visual"],
                     "seed": p["caption"].get("seed", 0),
                     "detector": p["detection"]["grounding"],

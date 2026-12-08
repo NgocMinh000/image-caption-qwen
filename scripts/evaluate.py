@@ -7,9 +7,7 @@
     python scripts/evaluate.py run --dataset eval-data/coco-200 --system baseline \
         --output eval-runs/baseline
     python scripts/evaluate.py run --dataset eval-data/coco-200 --system pipeline \
-        --profile v2 --output eval-runs/v2
-    python scripts/evaluate.py run --dataset eval-data/coco-200 --system pipeline \
-        --profile v1 --output eval-runs/v1
+        --profile v3 --output eval-runs/v3
     # Detector only, Grounding DINO vs LLMDet behind the same profile (boxes, no Qwen)
     python scripts/evaluate.py run --dataset eval-data/coco-200 --system detector \
         --profile v3 --output eval-runs/det-dino
@@ -18,7 +16,7 @@
 
     # 3. Score and compare (CPU)
     python scripts/evaluate.py score --dataset eval-data/coco-200 \
-        eval-runs/baseline eval-runs/v1 eval-runs/v2
+        eval-runs/baseline eval-runs/v3
     python scripts/evaluate.py score --dataset eval-data/coco-200 \
         eval-runs/det-dino eval-runs/det-llmdet-tiny
 """
@@ -108,7 +106,7 @@ def make_system(args):
     from evaluation.systems import BaselineCaptioner, PipelineRunner
 
     if args.system == "baseline":
-        from app.region_token_backend import load_runtime
+        from app.qwen_backend import load_runtime
 
         return BaselineCaptioner(
             load_runtime(args.models_root / args.model), thinking=args.thinking

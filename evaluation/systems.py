@@ -2,7 +2,7 @@
 
 Systems:
   baseline  Qwen captions the whole image directly; the reference the pipeline must beat.
-  pipeline  the project's run_image: detectors, region tokens, one Qwen generation.
+  pipeline  the project's run_image: detectors, then the profile's staged Qwen calls.
   detector  run_image(detect_only=True): boxes only, for recall and threshold work.
 
 Models load once per run through app.engine.Engine, so a run needs VRAM for DINO,
@@ -85,13 +85,16 @@ class PipelineRunner:
         detect_only=False,
         detector_factory=None,
         loader=None,
-        profile="v2",
+        profile=None,
         overrides=None,
     ):
         from app.engine import Engine
 
         self.engine = Engine(models_root, detector_factory, loader)
-        self.detect_only, self.profile, self.overrides = detect_only, profile, overrides
+        from app.profiles import DEFAULT_PROFILE
+
+        self.detect_only, self.overrides = detect_only, overrides
+        self.profile = profile or DEFAULT_PROFILE
 
     def __call__(self, image_path, run_dir):
         result = self.engine.run(

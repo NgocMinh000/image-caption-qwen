@@ -1,7 +1,7 @@
 """Image to detection to region selection to captioning, one profile per run.
 
-v1 and v2 caption every region in one generation; v3 (app/staged.py) verifies,
-describes and relates regions one at a time and writes the caption last.
+The staged profile (app/staged.py) verifies, describes and relates regions one at a
+time and writes the caption last.
 """
 
 import json
@@ -13,15 +13,12 @@ from app import results
 from app.caption import CaptionSettings, prepare_image
 from app.checkpoint import QWEN_DIRECTORY
 from app.detection import DetectionBackend, detect_image
-from app.grounded_prompt import evidence
 from app.grounded_scene_images import decode, png_bytes
 from app.profiles import DEFAULT_PROFILE, PROFILES, resolve
-from app.region_token_backend import ensure_parity, load_runtime
-from app.selection import SELECTION_VERSION, merge_objects, select_regions
+from app.qwen_backend import load_runtime
+from app.selection import SELECTION_VERSION, evidence, merge_objects, select_regions
 from app.storage import read, save
 from app.vision_registry import DEFAULT_GROUNDING, GROUNDING_MODELS
-
-DEFAULT_THRESHOLDS = PROFILES["v1"]["detection"]["thresholds"]
 
 
 def run_image(
@@ -31,7 +28,6 @@ def run_image(
     *,
     detection_path=None,
     detect_only=False,
-    recheck_parity=False,
     detector_factory=DetectionBackend,
     caption_loader=load_runtime,
     profile=DEFAULT_PROFILE,
@@ -41,8 +37,7 @@ def run_image(
     """One image through one profile (app/profiles.py); every step archived in `output`.
 
     on_event(stage, **details) reports progress: normalize, detect, select,
-    load_caption, then encode, generate, validate (v1, v2) or verify, describe,
-    relate, write, check (v3), and done.
+    load_caption, verify, describe, relate, write, check, and done.
     """
     config = profile if isinstance(profile, dict) else resolve(profile, overrides)
 
@@ -99,8 +94,8 @@ def run_image(
             emit("done")
             return source
         visual = config["caption"]["visual"]
-        if not source["objects"] and visual == "region_tokens":
-            raise ValueError("No detector objects to caption")
+        if visual != "staged":
+            raise ValueError(f"Unknown caption mode: {visual}")
         # Bound the region count before loading Qwen; skipped IDs stay in the result.
         emit("select", objects=len(source["objects"]))
         rules = config["selection"]
@@ -132,21 +127,9 @@ def run_image(
                 "profile": config,
             },
         )
-        if visual == "staged":
-            from app import staged
+        from app import staged
 
-            result = staged.run(backend, image, rows, attempt, config["caption"], emit)
-        elif visual == "region_tokens":
-            emit("encode", regions=len(rows))
-            parity = ensure_parity(
-                backend, image, output.parent / ".parity-cache", run_id, recheck=recheck_parity
-            )
-            save(output / "native-parity.json", parity)
-            emit("generate", regions=len(rows))
-            result = backend.caption(image, rows, attempt)
-        else:
-            emit("encode", regions=len(rows))
-            result = backend.caption_crops(image, rows, attempt, config["caption"], emit)
+        result = staged.run(backend, image, rows, attempt, config["caption"], emit)
         skipped += result.pop("skipped_regions", [])
         merged = merge_objects(source["objects"], result["objects"], skipped)
         result["objects"], result["candidates"], result["groups"] = results.split(merged)
@@ -202,11 +185,6 @@ def main():
         choices=GROUNDING_MODELS,
         help="Grounding checkpoint for the text-prompted branch (default: the profile's)",
     )
-    parser.add_argument(
-        "--recheck-parity",
-        action="store_true",
-        help="Run the native/precomputed parity audit even if this runtime passed it before",
-    )
     args = parser.parse_args()
     result = run_image(
         args.image,
@@ -214,7 +192,6 @@ def main():
         args.output / str(uuid.uuid4()),
         detection_path=args.detection,
         detect_only=args.operation == "detect",
-        recheck_parity=args.recheck_parity,
         profile=args.profile,
         overrides={"detector": args.detector},
     )

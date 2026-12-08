@@ -7,12 +7,12 @@ Kế hoạch này làm theo [scope-v4.md](scope-v4.md). Mỗi giai đoạn kết
 - **Dùng lại được:**
   - detector (`app/detection.py`, `grounding_backend.py`, `vision_registry.py`, `vision_results.py`);
   - crop và khung đỏ (`staged.Views`, `crops.fit/expand`);
-  - chấm xác suất chữ cái đáp án (`letter_probabilities`);
+  - Qwen runtime (`app/qwen_backend.py`): chấm xác suất chữ cái đáp án (`letter_probabilities`), sinh ngắn (`write`);
   - ép format khi sinh (`constrained.SlotTemplate`);
   - lọc chữ đọc từ ảnh (`naming.strip_read_text`);
   - engine giữ model trên GPU, web, `run_field.py`, `score_field.py`.
-- **Chỉ v1, v2 dùng:** `region_tokens.py`, phần region-token và parity trong `region_token_backend.py`, `grounded_prompt.py`, `grounded_scene.py`, phần v2 của `crops.py`.
-- **Checkpoint:** đang ghim Qwen3.5-2B ở `app/checkpoint.py` và `engine.QWEN_DIRECTORY`.
+- **Đã xoá (08/12/2026):** profile v1, v2 và code chỉ chúng dùng (region token, parity, JSON một lượt, crop v2), cùng tài liệu `iteration-1..3.md`. v3 còn lại làm mốc đến G7.
+- **Checkpoint:** đã ghim Qwen3.5-4B abliterated ở `app/checkpoint.py` (G0).
 - **Dữ liệu đo:** field-20 có 20 ảnh nhưng **chưa có `answer-key.json`**. Muốn có số đo thì phải gán nhãn trước.
 
 ## Ước lượng độ trễ (cần đo ở G0)
@@ -36,7 +36,7 @@ Cả hai quyết định đều chốt lại sau khi đo ở G0 và G4.
 ## G0. Nền: model 4B và số đo gốc
 
 1. Ghim checkpoint Qwen3.5-4B:
-   - `app/checkpoint.py`, `engine.QWEN_DIRECTORY`, `scripts/download_models.py`;
+   - `app/checkpoint.py`, `QWEN_DIRECTORY`, `scripts/download_models.py`;
    - nạp được bằng runtime hiện tại (Transformers đang khóa commit).
 2. Chạy `scripts/probe_coordinates.py` trên 4B để xác nhận thang toạ độ grounding (0–1000 hay pixel).
 3. Đo trên server: thời gian một forward chấm chữ cái, một lượt sinh 40 token, một lượt grounding, và VRAM đỉnh khi giữ detector và 4B cùng lúc.
@@ -54,6 +54,8 @@ git pull && .venv-region-tokens/bin/python scripts/download_models.py
 ```
 
 Gửi lại `eval-runs/g0-probe/non-thinking/summary.json`, `eval-runs/g0-benchmark/summary.json` (và `records.json`) để ghi số đo vào cuối file này.
+
+Lưu ý runtime: checkpoint 4B được lưu bằng Transformers 5.3 (`processor_config.json`, `tokenizer_config.json` dạng mới, chat template bật thinking mặc định). Code luôn truyền `enable_thinking=False`, nhưng chưa biết commit Transformers đang ghim có nạp được processor/tokenizer dạng mới không: lệnh đầu tiên trên server sẽ cho biết. Nếu không nạp được, phải nâng commit Transformers trước khi làm tiếp. Sau khi nạp được, thay `assets/region-token-processor/` (đang là bản 2B, chỉ dùng cho test) bằng file của bản 4B.
 
 **Xong khi:** có bảng số đo trong file này và quyết định cuối về hai điểm thiết kế ở trên.
 
@@ -147,14 +149,10 @@ Gửi lại `eval-runs/g0-probe/non-thinking/summary.json`, `eval-runs/g0-benchm
 
 ## G7. Dọn code cũ
 
-1. Xoá:
-   - profile v1, v2, v3;
-   - `region_tokens.py`, `grounded_prompt.py`, `grounded_scene.py`;
-   - phần region-token và parity của backend, phần v2 của `crops.py`;
-   - `staged.py` sau khi đã chuyển phần dùng lại sang module v4;
-   - kiểm thử của các phần trên;
-   - `scripts/probe_coordinates.py` nếu không còn dùng.
-2. `DEFAULT_PROFILE = "v4"`. Cập nhật CLI, `evaluate.py`, `run_field.py`, README.
+v1, v2 đã được xoá trước (08/12/2026). Còn lại:
+
+1. Xoá profile v3: `staged.py` sau khi đã chuyển phần dùng lại sang module v4, các bước `relate`/`predicates`, kiểm thử riêng của v3, và `research-output-quality.md`, `p0-results-and-answer-key.md`, `p1-p5-staged.md` nếu không còn được tham chiếu.
+2. `DEFAULT_PROFILE = "v4"`. Cập nhật CLI, web, `evaluate.py`, `run_field.py`, README.
 
 **Xong khi:** bộ kiểm thử và ruff đều qua, README chỉ còn mô tả v4.
 

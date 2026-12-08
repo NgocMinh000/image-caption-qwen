@@ -11,7 +11,7 @@ from evaluation.lexicon import DETECTOR_LABELS, coco_categories, mentions
 from evaluation.metrics import caption_objects, match, score_image, summarize
 from evaluation.systems import PipelineRunner, load_predictions, run
 from scripts.evaluate import score_run, table
-from tests.tests_support import EchoDetector, ParityCaption
+from tests.tests_support import EchoDetector, person_backend
 
 
 def categories(text):
@@ -201,7 +201,7 @@ def test_pipeline_system_end_to_end_with_substitute_models(tmp_path):
 
     def loader(path):
         loads.append(path)
-        return ParityCaption()
+        return person_backend()
 
     system = PipelineRunner(tmp_path, detector_factory=EchoDetector, loader=loader)
     out = tmp_path / "pipeline"

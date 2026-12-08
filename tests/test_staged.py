@@ -499,19 +499,16 @@ def test_owl_forward_keeps_its_detections_and_adds_every_patch_score():
 def test_v3_overrides_are_checked_and_typed():
     profile = resolve("v3", {"accept": 0.6, "max_people": 8, "permutations": 1})
     assert profile["caption"]["accept"] == 0.6 and profile["selection"]["max_people"] == 8
-    with pytest.raises(ValueError, match="does not apply"):
-        resolve("v2", {"accept": 0.6})
     with pytest.raises(ValueError, match="within"):
         resolve("v3", {"accept": 2})
-    with pytest.raises(ValueError, match="v2 option"):
+    with pytest.raises(ValueError, match="Unknown override"):
         resolve("v3", {"thinking": True})
 
 
 def test_web_lists_the_stages_of_each_profile():
     from app.web import stages_of
 
-    assert "verify" in stages_of("v3") and "generate" not in stages_of("v3")
-    assert "generate" in stages_of("v2") and "verify" not in stages_of("v2")
+    assert stages_of("v3")[-6:] == ["verify", "describe", "relate", "write", "check", "done"]
 
 
 def test_every_option_and_verb_has_vietnamese_text():
@@ -563,8 +560,8 @@ def tiny_backend():
     pytest.importorskip("transformers")
     from transformers import AutoProcessor
 
-    from app.region_token_backend import RegionTokenBackend, configure_stop_tokens
-    from tests.test_region_token_native import tiny_model
+    from app.qwen_backend import QwenBackend, configure_stop_tokens
+    from tests.tests_support import tiny_model
 
     processor = AutoProcessor.from_pretrained(
         Path(__file__).parents[1] / "assets/region-token-processor",
@@ -574,7 +571,7 @@ def tiny_backend():
     )
     model = tiny_model(real_tokens=True)
     configure_stop_tokens(model, processor.tokenizer)
-    return RegionTokenBackend(model, processor, {})
+    return QwenBackend(model, processor, {})
 
 
 def test_letter_probabilities_score_one_forward_over_the_letters():
@@ -609,3 +606,13 @@ def test_answer_prefix_starts_the_generated_description():
     picture = staged.sized(Image.new("RGB", (96, 64), "white"), 16)
     answer = backend.write([picture, "Tả."], "s", 3, answer_prefix="Ba lô")
     assert answer["text"].startswith("Ba lô") and answer["tokens"] <= 3
+
+
+def test_stop_tokens_end_the_assistant_turn():
+    """A config-derived EOS can be <|endoftext|> only, which the chat template never
+    emits at the end of a turn; generation must also stop at <|im_end|>."""
+    backend = tiny_backend()
+    tokenizer = backend.processor.tokenizer
+    stops = backend.model.generation_config.eos_token_id
+    assert stops[0] == tokenizer.convert_tokens_to_ids("<|im_end|>")
+    assert backend.model.generation_config.pad_token_id == stops[1]

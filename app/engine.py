@@ -51,7 +51,7 @@ class Persistent:
 class Engine:
     def __init__(self, models_root, detector_factory=None, caption_loader=None):
         from app.detection import DetectionBackend
-        from app.region_token_backend import load_runtime
+        from app.qwen_backend import load_runtime
 
         self.models_root = Path(models_root)
         self.detectors = Persistent(detector_factory or DetectionBackend)

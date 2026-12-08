@@ -48,9 +48,6 @@ const STAGE = {
   detect: "Detection",
   select: "Chọn vùng",
   load_caption: "Nạp Qwen",
-  encode: "Mã hoá ảnh",
-  generate: "Sinh caption",
-  validate: "Kiểm tra JSON",
   verify: "Kiểm chứng vùng",
   describe: "Mô tả vùng",
   relate: "Tương tác",
@@ -60,13 +57,11 @@ const STAGE = {
 };
 const STAGE_COLOR = {
   queued: "#cfccc3", normalize: "#94a3b8", detect: "#0d6b5e", select: "#64748b",
-  load_caption: "#a8a29e", encode: "#2563eb", generate: "#b45309", validate: "#15803d",
+  load_caption: "#a8a29e",
   verify: "#2563eb", describe: "#b45309", relate: "#7c3aed", write: "#0e7490", check: "#15803d",
 };
 const PROFILE_DESC = {
   v3: "Kiểm chứng từng vùng bằng chấm điểm đáp án, mô tả từng vùng, tương tác theo cặp, caption viết sau cùng rồi soát lại.",
-  v2: "Prompt ngắn, NMS, crop từng vùng ở độ phân giải riêng, vị trí trong prompt.",
-  v1: "Phương pháp gốc: region token cắt từ ảnh toàn cảnh, thinking, greedy.",
 };
 const FILTERS = {
   all: { label: "Tất cả", keep: () => true },
@@ -137,7 +132,7 @@ const chosenProfiles = () => [...document.querySelectorAll('input[name="profile"
 function resetTuning() {
   const first = chosenProfiles()[0] || state.config.default_profile;
   const p = state.config.profiles[first];
-  const defaults = { ...p.thresholds, max_regions: p.max_regions, seed: p.seed, thinking: p.thinking, detector: p.detector };
+  const defaults = { ...p.thresholds, max_regions: p.max_regions, seed: p.seed, detector: p.detector };
   for (const input of document.querySelectorAll("[data-key]")) {
     const key = input.dataset.key;
     if (input.type === "checkbox") input.checked = !!defaults[key];
@@ -157,11 +152,7 @@ function overrides() {
       : input.tagName === "SELECT" ? input.value : Number(input.value);
   }
   const out = {};
-  for (const name of chosenProfiles()) {
-    const copy = { ...values };
-    if (name !== "v2") delete copy.thinking;
-    out[name] = copy;
-  }
+  for (const name of chosenProfiles()) out[name] = { ...values };
   return out;
 }
 
@@ -609,9 +600,7 @@ function renderTech(result) {
   const file = (path) => `/api/jobs/${d.id}/file?path=${encodeURIComponent(path)}`;
   const links = [["JSON kết quả", file("response.json")], ["JSON detection", file("detection/response.json")]];
   if (attempt) {
-    links.push(result?.caption_mode === "staged"
-      ? ["Nhật ký các lượt gọi Qwen", file(`caption/${attempt}/calls.jsonl`)]
-      : ["Output thô của Qwen", file(`caption/${attempt}/raw-output.txt`)]);
+    links.push(["Nhật ký các lượt gọi Qwen", file(`caption/${attempt}/calls.jsonl`)]);
   }
   $("tech-links").replaceChildren(...links.map(([label, href]) => h("a", { class: "link", href, target: "_blank", rel: "noopener", text: label })));
   const check = result?.caption_check;
@@ -652,8 +641,7 @@ function openDrawer(id) {
   const crop = h("canvas", { width: 320, height: 320, "aria-label": "Vùng trên ảnh" });
   drawCrop(crop, o.bbox_2d);
   const attempt = resultOf(d)?.archive?.attempt_id;
-  const isCrops = ["crops", "staged"].includes(resultOf(d)?.caption_mode);
-  const seen = attempt && isCrops
+  const seen = attempt
     ? h("figure", {}, h("img", { src: `/api/jobs/${d.id}/file?path=${encodeURIComponent(`caption/${attempt}/crops/${o.id}.jpg`)}`, alt: "Ảnh crop Qwen nhận", onerror: (e) => e.target.closest("figure").remove() }), h("figcaption", { text: "Qwen nhận (đã resize)" }))
     : null;
   const sources = (o.sources || []).map((s) => `${s.detector} ${Number(s.score).toFixed(2)} “${s.label}”`).join(" · ");

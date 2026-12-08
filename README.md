@@ -2,27 +2,24 @@
 
 Luồng: ảnh → DINO/OWLv2 tìm vật trong 6 nhóm (người, phương tiện, thiết bị điện tử, đồ vật cá nhân, công cụ/vật giống vũ khí, giấy tờ) → Qwen3.5 kiểm chứng từng vật → caption, danh sách đối tượng và tương tác bằng tiếng Việt. Mọi đối tượng trả về đều thuộc 6 nhóm này.
 
-Ba profile (`app/profiles.py`) dùng chung detector và 6 nhóm, khác nhau ở cách kiểm chứng vật và viết caption:
+Trạng thái: profile **v3** (`app/profiles.py`, `app/staged.py`) là luồng duy nhất. Scope mới (mô tả ảnh hiện trường CSHS, JSON có cấu trúc là sản phẩm chính) đã chốt trong `docs/plans/scope-v4.md`; v4 sẽ thay v3 theo `docs/plans/v4-plan.md`. v1 và v2 đã bị xoá.
 
-| | **v3** (mặc định) | **v2** | **v1** (gốc, để so sánh) |
-|---|---|---|---|
-| Prompt DINO | Như v2 | Tối đa 12 nhãn mỗi prompt | Một câu 30–80 nhãn mỗi nhóm |
-| OWLv2 | Như v2, thêm top-5 nhãn OWLv2 cho mỗi box | Một forward cho mọi nhãn | Một forward mỗi nhóm |
-| Ngưỡng DINO box / text / OWLv2 | 0.30 / 0.25 / 0.16 | 0.30 / 0.25 / 0.16 | 0.5 / 0.4 / 0.4 |
-| Lọc trùng | Như v2, thêm lọc trùng theo hình học sau khi kiểm chứng | NMS trong từng detector theo họ nhãn, rồi fusion lấy trung bình box | Fusion giữ box DINO |
-| Qwen nhìn vùng | Mỗi câu hỏi một vùng: toàn cảnh có khung đỏ cộng crop có khung đỏ | Crop từ ảnh gốc, nới 15% ngữ cảnh, encode lại 64–256 token mỗi vùng | Token cắt từ ảnh toàn cảnh |
-| Cách hỏi | Trắc nghiệm, chấm xác suất chữ cái đáp án; mô tả và caption là lượt sinh ngắn riêng | Một lượt sinh JSON cho mọi vùng, vùng R1…Rn kèm `bbox_2d` và gợi ý tiếng Việt | Một lượt sinh JSON |
-| Sinh | Greedy, không thinking, chặn token chữ Hán/Nhật/Hàn; mẫu mô tả người được ép khi sinh | Không thinking, sampling 0.7 / 0.8 / top-k 20, seed cố định, chặn token chữ Hán/Nhật/Hàn | Thinking, greedy |
-| Trạng thái | Theo xác suất cộng theo họ nhãn (ngưỡng 0,5): đúng họ detector thì `confirmed`, nhãn khác thì `corrected`, "nền" hoặc "hình người trong ảnh/gương" thì `rejected`, còn lại `uncertain` | Đối chiếu tên model ghi với catalog | Theo model |
-| Tương tác | Cặp người × vật chạm nhau, chấm điểm danh sách động từ hợp với vật | Model tự ghi trong JSON | Model tự ghi trong JSON |
-| Caption | Viết sau cùng từ các sự thật đã kiểm chứng, rồi soát vật không có bằng chứng | Mô tả toàn cảnh; ảnh không có detection vẫn có caption | Chỉ khẳng định vật đã kiểm chứng; không có detection thì dừng |
-| Số vùng tối đa | 16 vật, người tính riêng tối đa 20; lọc như v2 | 12; bỏ box nhỏ hơn 20 px hoặc 0,05% ảnh; người ×2, quần áo ×0,5; mỗi nhãn tối đa 3 box (trừ người) | 31 |
+v3 tóm tắt:
 
-Luồng v3 (`app/staged.py`):
+| Bước | Cách làm |
+|---|---|
+| Detection | Grounding DINO (hoặc LLMDet) với tối đa 12 nhãn mỗi prompt, cộng OWLv2 một forward cho mọi nhãn và top-5 nhãn OWLv2 cho mỗi box. Ngưỡng box / text / OWLv2: 0.30 / 0.25 / 0.16 |
+| Lọc trùng | NMS trong từng detector theo họ nhãn, fusion lấy trung bình box, gộp box cùng vật khác họ; sau kiểm chứng lọc trùng theo hình học |
+| Chọn vùng | 16 vật, người tính riêng tối đa 20; bỏ box nhỏ hơn 20 px hoặc 0,05% ảnh; người ×2, quần áo ×0,5; mỗi nhãn tối đa 3 box (trừ người) |
+| Qwen nhìn vùng | Mỗi câu hỏi một vùng: toàn cảnh có khung đỏ cộng crop có khung đỏ |
+| Cách hỏi | Trắc nghiệm, chấm xác suất chữ cái đáp án; mô tả và caption là lượt sinh ngắn riêng. Greedy, không thinking, chặn token chữ Hán/Nhật/Hàn; mẫu mô tả người được ép khi sinh |
+| Trạng thái | Theo xác suất cộng theo họ nhãn (ngưỡng 0,5): đúng họ detector thì `confirmed`, nhãn khác thì `corrected`, "nền" hoặc "hình người trong ảnh/gương" thì `rejected`, còn lại `uncertain` |
+| Tương tác | Cặp người × vật chạm nhau, chấm điểm danh sách động từ hợp với vật |
+| Caption | Viết sau cùng từ các sự thật đã kiểm chứng, rồi soát vật và hành động không có bằng chứng |
 
 ```mermaid
 flowchart TD
-    A[Ảnh đầu vào] --> B[Detection như v2, thêm top-5 nhãn OWLv2 mỗi box]
+    A[Ảnh đầu vào] --> B[Detection, thêm top-5 nhãn OWLv2 mỗi box]
     B --> C[Chọn vùng: 16 vật, người tính riêng]
     C --> D[B1 Kiểm chứng từng vùng: tự gọi tên, rồi trắc nghiệm nhãn qua 4 thứ tự đáp án]
     D --> E[B2 Lọc trùng theo hình học]
@@ -33,21 +30,7 @@ flowchart TD
     I --> J[objects, candidates, groups, relations, caption]
 ```
 
-Luồng v2:
-
-```mermaid
-flowchart TD
-    A[Ảnh đầu vào] --> B[Chuẩn hóa EXIF, 16-bit, RGB]
-    B --> C[DINO prompt ngắn + OWLv2 một lượt, 6 nhóm]
-    C --> D[NMS từng detector, fusion, ID ổn định]
-    D --> E[Lọc trùng và box lồng nhau, ưu tiên người, tối đa 12 vùng]
-    E --> F[Toàn cảnh + crop R1..Rn, bbox_2d, gợi ý tiếng Việt]
-    F --> G[Một generation Qwen3.5]
-    G --> H[Kiểm tra JSON, đổi R về ID thật, đối chiếu tên với 6 nhóm]
-    H --> I[Caption, objects, relations]
-```
-
-Quá trình cải tiến v2 trên ảnh hiện trường, gồm phân tích lỗi và kết quả từng vòng, được ghi trong `docs/plans/iteration-1.md` … `iteration-3.md`. Lý do chuyển sang v3 nằm trong `docs/plans/research-output-quality.md`; phần triển khai v3 và cách chỉnh ngưỡng nằm trong `docs/plans/p1-p5-staged.md`.
+Lý do thiết kế v3 nằm trong `docs/plans/research-output-quality.md`; phần triển khai và cách chỉnh ngưỡng nằm trong `docs/plans/p1-p5-staged.md`.
 
 ## Cài đặt
 
@@ -119,7 +102,7 @@ Transformers khóa commit `fd3cf0140de03f7619ac95b5cfed05b711ff9e22`. Torch 2.6.
 
 Mở `http://127.0.0.1:8090/`; nếu chạy trên server qua SSH, forward cổng 8090. Model nạp ở lượt đầu và giữ trên GPU giữa các lượt, nên cần đủ VRAM cho DINO, OWLv2 và Qwen cùng lúc.
 
-- **Chạy:** kéo thả, chọn hoặc dán (Ctrl+V) một hay nhiều ảnh, chọn một hay nhiều profile (v3, v2, v1), rồi bấm chạy (Ctrl+Enter). Mục Tinh chỉnh đổi ngưỡng, số vùng, seed và thinking (chỉ v2) cho riêng lượt đó.
+- **Chạy:** kéo thả, chọn hoặc dán (Ctrl+V) một hay nhiều ảnh, chọn profile, rồi bấm chạy (Ctrl+Enter). Mục Tinh chỉnh đổi ngưỡng, số vùng, seed và detector cho riêng lượt đó.
 - **Hàng đợi:** các lượt chạy lần lượt trên một GPU. Thanh tiến độ hiển thị từng bước kèm thời gian.
 - **Xem kết quả:** box tô màu theo nhóm. Nét liền là xác nhận hoặc đã sửa, nét đứt là chưa chắc, nét chấm là loại, trùng hoặc không đưa vào. Rê chuột lên box hay dòng trong danh sách để làm nổi vật tương ứng; bấm để xem vùng trên ảnh, crop Qwen thực sự nhận, nhãn detector, score và nguồn. Có thể lọc theo nhóm và trạng thái.
 - **So sánh:** ảnh chạy cả hai profile có tab chuyển nhanh và thẻ so sánh caption cùng số vật giữ hoặc cần xem.
@@ -131,16 +114,16 @@ Mỗi lượt là một archive `run_image` bình thường trong `outputs/web/<
 
 ```bash
 .venv-region-tokens/bin/python -m app caption \
-  --image /path/to/image.jpg --models-root models --output outputs [--profile v1]
+  --image /path/to/image.jpg --models-root models --output outputs [--detector llmdet_tiny]
 ```
 
 Mỗi lệnh tạo thư mục UUID mới trong `outputs/`. Để chỉ tạo detection archive, thay `caption` bằng `detect`. Có thể dùng lại detection của cùng ảnh bằng `--detection outputs/<UUID>/detection/response.json`.
 
 Bbox dùng hệ pixel của ảnh chuẩn hóa EXIF.
 
-**v2:** ảnh toàn cảnh được resize trong khoảng 200.704–602.112 pixel. Mỗi vùng được crop từ ảnh chuẩn hóa, nới 15% kích thước box (tối thiểu 24 px), rồi resize về bội số của 32 trong khoảng 64–256 token, nên vật nhỏ được phóng to. Các crop Qwen nhận được lưu trong `caption/<attempt>/crops/`, bố cục ghi ở `multimodal.json`. Khi prompt cộng 3072 token output vượt context 16384, số token mỗi crop giảm dần trước, sau đó mới bỏ vùng điểm thấp. Checksum detector chỉ băm lại khi kích thước hoặc thời gian sửa file đổi (`~/.cache/qwen-region-caption/`).
+Checksum detector chỉ băm lại khi kích thước hoặc thời gian sửa file đổi (`~/.cache/qwen-region-caption/`).
 
-**v3:** mỗi câu hỏi gồm ảnh toàn cảnh khoảng 256 token có khung đỏ quanh vùng, cộng crop của vùng (nới 15%, 64–256 token) cũng có khung đỏ. Trước tiên model tự gọi tên vùng (tối đa 6 từ, `open_naming`), tên này được ánh xạ vào danh mục qua `app/naming.py`. Sau đó kiểm chứng hỏi "vật trong khung đỏ là gì" với tối đa 8 đáp án:
+Mỗi câu hỏi gồm ảnh toàn cảnh khoảng 256 token có khung đỏ quanh vùng, cộng crop của vùng (nới 15%, 64–256 token) cũng có khung đỏ. Trước tiên model tự gọi tên vùng (tối đa 6 từ, `open_naming`), tên này được ánh xạ vào danh mục qua `app/naming.py`. Sau đó kiểm chứng hỏi "vật trong khung đỏ là gì" với tối đa 8 đáp án:
 - nhãn detector;
 - nhãn mà tên tự gọi ánh xạ tới; nếu danh mục không có, chính lời của model thay cho đáp án "vật khác";
 - các nhãn detector khác cho box (nhãn của box cùng vật đã gộp, nhãn OWLv2 điểm ≥ 0,05);
@@ -160,9 +143,7 @@ Chữ đọc từ ảnh (trong ngoặc kép hoặc chữ in hoa) bị lọc kh�
 
 Ở bước detection, v3 gộp các box của cùng một vật mà hai detector gắn nhãn khác họ (IoU ≥ 0,8, `object_merge_iou`), vd. "dùi cui điện" và "gậy bóng chày" trên cùng cái cuốc. Nhãn thua thành đáp án thay thế; box người không bao giờ bị gộp. Danh mục có thêm máy hàn, khẩu trang, giày thể thao, túi ni lông.
 
-**v1:** mỗi bbox chọn mọi ô merged grid giao vùng bằng floor/ceil, giữ thứ tự row-major. Toàn cảnh encode một lần, mỗi ID có một khối embeddings. Native MRoPE dùng grid cục bộ từng khối; tọa độ tuyệt đối và token indices lưu trong manifest.
-
-Giới hạn số vùng theo profile cộng một khối toàn cảnh, context 16384; v1 dùng thinking 2048 và kết quả 3072 token. Trước khi nạp Qwen, các bbox chồng nhau (IoU ≥ 0.6) cùng nhãn hoặc cùng nhóm gần nghĩa (`CONCEPT_FAMILIES` trong `app/grounding_catalog.py`, ví dụ knife/kitchen knife, car/taxi, paper/document) được gộp, giữ bbox điểm cao hơn; sau đó chỉ giữ số bbox điểm cao nhất theo profile. Detection archive vẫn giữ mọi nhãn gốc. Nếu prompt vẫn vượt context, backend bỏ dần vùng điểm thấp nhất. Mọi ID bị bỏ có trong `candidates` với `status: "not_captioned"` và lý do (`too_small`, `duplicate_box`, `label_limit`, `region_limit`, `context_budget`), tổng hợp tại `region_selection`. Với v1, preflight parity chạy riêng trước generation, một lần cho mỗi bộ runtime và mã nguồn: kết quả đạt được cache tại `outputs/.parity-cache/`, các lượt sau ghi `"cached": true` vào `native-parity.json`. Dùng `--recheck-parity` để buộc chạy lại. Thinking bị đóng sớm khi phát hiện lặp; câu trả lời lặp thì dừng ngay. Đầu ra gồm `caption`, `objects`, `candidates`, `groups`, `relations`; nhãn detector là giả thuyết.
+Trước khi nạp Qwen, các bbox chồng nhau cùng nhãn hoặc cùng nhóm gần nghĩa (`CONCEPT_FAMILIES` trong `app/grounding_catalog.py`, ví dụ knife/kitchen knife, car/taxi, paper/document) được gộp, giữ bbox điểm cao hơn; sau đó chỉ giữ số bbox theo giới hạn của profile. Detection archive vẫn giữ mọi nhãn gốc. Mọi ID bị bỏ có trong `candidates` với `status: "not_captioned"` và lý do (`too_small`, `duplicate_box`, `label_limit`, `region_limit`), tổng hợp tại `region_selection`. Đầu ra gồm `caption`, `objects`, `candidates`, `groups`, `relations`; nhãn detector là giả thuyết.
 
 Bố cục kết quả (`app/results.py`, `result_layout: "objects-candidates-groups-v1"`):
 
@@ -171,9 +152,9 @@ Bố cục kết quả (`app/results.py`, `result_layout: "objects-candidates-gr
 - `groups`: 6 nhóm, mỗi nhóm liệt kê ID các vật `accepted`. Muốn biết ảnh có những vật nào thuộc 6 nhóm thì đọc mục này.
 - Nhãn ghép của DINO như "bicycle bicycle" được đổi về nhãn catalog; cụm gốc giữ trong `detector_phrase`.
 
-JSON từ mô hình được đọc nới lỏng: bỏ code fence và chữ thừa, ID thiếu hoặc sai thành `uncertain`, relation sai bị bỏ hoặc hạ xuống `uncertain`. Mọi chỉnh sửa ghi trong `repairs`, bản gốc ở `raw-output.txt`. Lượt xử lý chỉ dừng khi lỗi detection, không có ứng viên (chỉ v1), không parse được JSON, không còn đối tượng hợp lệ hoặc thiếu caption; bằng chứng đã có vẫn được lưu. Ảnh đầu vào tối đa 50 MB và 50 MP (đặt `CAPTION_MAX_UPLOAD_BYTES`, `CAPTION_MAX_SOURCE_PIXELS` để giảm).
+Mọi lượt gọi Qwen (câu hỏi, đáp án, xác suất) được ghi vào `caption/<attempt>/calls.jsonl`, crop Qwen nhận ở `caption/<attempt>/crops/`. Lượt xử lý dừng khi detection lỗi; bằng chứng đã có vẫn được lưu. Ảnh đầu vào tối đa 50 MB và 50 MP (đặt `CAPTION_MAX_UPLOAD_BYTES`, `CAPTION_MAX_SOURCE_PIXELS` để giảm).
 
-Mỗi lượt lưu ảnh nguồn, ảnh chuẩn hóa, detection response/ledger, parity audit, embeddings, token trace, prompt/grid mapping, raw output và kết quả. Lượt thất bại được giữ để đối chiếu. Khi chủ động chạy lại, dùng lượt mới.
+Mỗi lượt lưu ảnh nguồn, ảnh chuẩn hóa, detection response/ledger, nhật ký lượt gọi Qwen, crop và kết quả. Lượt thất bại được giữ để đối chiếu. Khi chủ động chạy lại, dùng lượt mới.
 
 ## Thử cách model đọc và viết tọa độ
 
@@ -202,13 +183,11 @@ Script tạo 6 ảnh tổng hợp (nhiều tỉ lệ khung, có ảnh lớn bị
 .venv-region-tokens/bin/python scripts/evaluate.py run --dataset eval-data/coco-200 \
   --system baseline --output eval-runs/baseline
 .venv-region-tokens/bin/python scripts/evaluate.py run --dataset eval-data/coco-200 \
-  --system pipeline --profile v2 --output eval-runs/v2
-.venv-region-tokens/bin/python scripts/evaluate.py run --dataset eval-data/coco-200 \
-  --system pipeline --profile v1 --output eval-runs/v1
+  --system pipeline --profile v3 --output eval-runs/v3
 
 # Chấm điểm và in bảng so sánh (CPU)
 .venv-region-tokens/bin/python scripts/evaluate.py score --dataset eval-data/coco-200 \
-  eval-runs/baseline eval-runs/v1 eval-runs/v2
+  eval-runs/baseline eval-runs/v3
 
 # So detector: Grounding DINO và LLMDet sau cùng profile, chỉ box, không nạp Qwen
 .venv-region-tokens/bin/python scripts/evaluate.py run --dataset eval-data/coco-200 \
@@ -235,7 +214,7 @@ Chỉ số:
 
 Kết quả từng ảnh nằm ở `eval-runs/<hệ>/scores.json`. Thư mục `eval-data/` và `eval-runs/` không đưa vào git.
 
-Trong bộ 200 ảnh có 28,3% vật được gán nhãn nằm ngoài 6 nhóm, nhiều nhất là bench, skis, banana, bird, zebra và elephant. 56 ảnh không có vật nào thuộc 6 nhóm. Những ảnh này đo hai việc: detector không báo nhầm vật ngoài nhóm thành vật trong nhóm, và v2 vẫn viết được caption toàn cảnh.
+Trong bộ 200 ảnh có 28,3% vật được gán nhãn nằm ngoài 6 nhóm, nhiều nhất là bench, skis, banana, bird, zebra và elephant. 56 ảnh không có vật nào thuộc 6 nhóm. Những ảnh này đo hai việc: detector không báo nhầm vật ngoài nhóm thành vật trong nhóm, và caption vẫn tả được bối cảnh khi không có vật nào được xác nhận.
 
 Giới hạn: chỉ đo vật thuộc 80 lớp COCO, chưa chấm độ đúng của thuộc tính, quan hệ hay văn phong.
 
@@ -277,12 +256,12 @@ Kết quả lưu ở dạng cũ (mọi box trong `objects`) cũng chấm đượ
 .venv-region-tokens/bin/python -m pytest -q
 ```
 
-Assets processor/tokenizer đúng revision nằm trong `assets/region-token-processor/`, phục vụ kiểm thử phần mềm. Các kiểm thử native dùng tiny model ngẫu nhiên và fixture output. Nghiệm thu GPU với weights Huihui thật, chất lượng nhận dạng và latency/VRAM vẫn cần thực hiện trên máy có checkpoint.
+Assets processor/tokenizer trong `assets/region-token-processor/` lấy từ checkpoint Qwen3.5-2B trước đây và chỉ phục vụ kiểm thử với tiny model ngẫu nhiên. Checkpoint 4B dùng định dạng tokenizer/processor của Transformers mới hơn; khi G0 xác nhận runtime đang ghim nạp được 4B thì thay assets theo bản 4B. Nghiệm thu GPU với weights thật, chất lượng nhận dạng và latency/VRAM cần chạy trên server.
 
-Kiểm chứng ngày 03/12/2026 gồm 175 kiểm thử qua và lint qua. Bộ kiểm thử bao gồm:
-- pipeline ảnh với model thay thế, hậu xử lý OWLv2 thật, ánh xạ bbox, native tensor injection/MRoPE, JSON, chọn vùng;
-- profile v2: prompt chia nhỏ, NMS, fusion, crop qua processor thật với tiny model;
-- profile v3: tự gọi tên trước trắc nghiệm, danh sách đáp án, quyết định theo xác suất và độ đồng thuận giữa các thứ tự, ngưỡng người không có thật, tên chỉ làm gợi ý khi chưa chắc, triệt thiên vị vị trí, gộp box cùng vật khác họ, lọc trùng, mẫu mô tả người, cặp tương tác, soát caption, toàn luồng với model kịch bản, chấm chữ cái và ép mẫu khi sinh trên tiny model với tokenizer thật;
+Kiểm chứng ngày 08/12/2026: 132 kiểm thử qua, lint qua. Bộ kiểm thử bao gồm:
+- pipeline ảnh với model thay thế, hậu xử lý OWLv2 thật, chọn vùng, cảnh đông người, ảnh lớn và ảnh 16-bit;
+- detection: prompt chia nhỏ, NMS, fusion, gộp box cùng vật khác họ;
+- profile v3: tự gọi tên trước trắc nghiệm, danh sách đáp án, quyết định theo xác suất và độ đồng thuận giữa các thứ tự, ngưỡng người không có thật, tên chỉ làm gợi ý khi chưa chắc, triệt thiên vị vị trí, lọc trùng, mẫu mô tả người, cặp tương tác, soát caption và hành động, toàn luồng với model kịch bản, chấm chữ cái, ép mẫu khi sinh và token dừng trên tiny model với tokenizer thật;
 - chọn detector: registry và receipt LLMDet, override `detector` và preset, nạp lại detector khi đổi, nạp và hậu xử lý một MM-Grounding-DINO tí hon qua đúng backend của Grounding DINO, giải mã theo cụm nhãn, gộp box trùng giữa các prompt;
 - API web, script thử tọa độ, bộ đánh giá và bộ chấm ảnh hiện trường.
 

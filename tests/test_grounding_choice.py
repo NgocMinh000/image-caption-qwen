@@ -83,7 +83,7 @@ def test_pipeline_hands_the_profile_detector_to_the_factory(tmp_path):
         tmp_path / "runs" / str(uuid.uuid4()),
         detect_only=True,
         detector_factory=Recording,
-        profile="v2",
+        profile="v3",
     )
     assert Recording.made == ["llmdet_tiny", "dino"]
 
@@ -248,7 +248,9 @@ def test_grounding_backend_runs_an_mm_grounding_dino_checkpoint(tmp_path):
 
     from app.detection import DetectionBackend
     from app.grounding_backend import GroundingBackend
-    from app.pipeline import DEFAULT_THRESHOLDS
+    from app.profiles import PROFILES
+
+    thresholds = PROFILES["v3"]["detection"]["thresholds"]
 
     path = tmp_path / "mm"
     files = tiny_mm_grounding_dino(path)
@@ -277,9 +279,9 @@ def test_grounding_backend_runs_an_mm_grounding_dino_checkpoint(tmp_path):
     # DetectionBackend's "dino" branch answers through it with the profile thresholds.
     backend = DetectionBackend(tmp_path, device="cpu", grounding="llmdet_tiny")
     backend.dino = grounding
-    out = backend.detect("dino", image, "person", DEFAULT_THRESHOLDS, lambda event: None)
+    out = backend.detect("dino", image, "person", thresholds, lambda event: None)
     assert set(out) == {"boxes", "scores", "text_labels"}
-    assert all(s > DEFAULT_THRESHOLDS["threshold"] for s in out["scores"])
+    assert all(s > thresholds["threshold"] for s in out["scores"])
 
     # Phrase decoding names every box with exactly one prompt label.
     grounding.settings.decode = "phrases"
@@ -371,7 +373,7 @@ def test_llmdet_preset_merges_boxes_and_explicit_thresholds_win():
     assert "grounding_merge_iou" not in resolve("v3")["detection"]
     assert "grounding_merge_iou" not in resolve("v3", {"detector": "dino"})["detection"]
     # Overrides apply after the preset, in whatever order they were given.
-    chosen = resolve("v2", {"threshold": 0.42, "detector": "llmdet_base"})["detection"]
+    chosen = resolve("v3", {"threshold": 0.42, "detector": "llmdet_base"})["detection"]
     assert chosen["thresholds"]["threshold"] == 0.42 and chosen["grounding"] == "llmdet_base"
 
 
@@ -413,7 +415,7 @@ def test_web_lists_detectors_and_runs_one(tmp_path):
 
     from app.engine import Engine
     from app.web import create_app
-    from tests.test_v2_profile import wait
+    from tests.tests_support import wait
 
     def no_qwen(path):
         raise RuntimeError("caption model not needed here")

@@ -1,6 +1,6 @@
 # P1–P5: profile v3 "kiểm chứng trước, mô tả sau"
 
-Triển khai mục 3 của `research-output-quality.md`. Mới viết mã và kiểm thử bằng model thay thế cùng tiny model; **chưa chạy với Qwen thật**. Profile v3 là mặc định mới; v2 và v1 giữ nguyên để so sánh.
+Triển khai mục 3 của `research-output-quality.md`. Mới viết mã và kiểm thử bằng model thay thế cùng tiny model; **chưa chạy với Qwen thật**. Profile v3 là mặc định; v1 và v2 đã bị xoá (08/12/2026). v3 sẽ được thay bằng v4, xem `v4-plan.md`.
 
 ## 1. Phần nào nằm ở đâu
 

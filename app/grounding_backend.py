@@ -115,7 +115,7 @@ class GroundingBackend:
         labels = list(result["text_labels"])
         if not boxes and labels == [""]:
             # The pinned post-processing returns one empty label when nothing passes the
-            # thresholds; short v2 prompts hit this on most forwards.
+            # thresholds; short prompts hit this on most forwards.
             labels = []
         return {
             "boxes": boxes,

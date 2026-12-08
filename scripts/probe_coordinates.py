@@ -117,7 +117,7 @@ def box_text(box, fmt, original, resized):
         ]
         return json.dumps({"bbox_2d": scaled})
     if fmt == "percent":
-        # The notation app/grounded_prompt.evidence() computes as bbox_percent.
+        # The notation app/selection.evidence() computes as bbox_percent.
         percent = [round(v / (width if i % 2 == 0 else height) * 100, 4) for i, v in enumerate(box)]
         return json.dumps(percent) + " (percent of image width and height)"
     if fmt == "box_tokens_1000":
@@ -432,7 +432,7 @@ def main():
     args = parser.parse_args()
     if args.output.exists():
         raise SystemExit("Output exists; choose a new directory")
-    from app.region_token_backend import load_runtime
+    from app.qwen_backend import load_runtime
 
     backend = load_runtime(args.model)
     modes = {"off": [False], "on": [True], "both": [False, True]}[args.thinking]
