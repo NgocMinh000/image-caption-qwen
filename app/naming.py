@@ -86,6 +86,7 @@ SYNONYMS = {
     "basket": ("giỏ xe", "rổ"),
     "box": ("thùng giấy", "thùng các tông"),
     "hoe": ("cái cuốc", "cuốc đất"),
+    "handsaw": ("cái cưa", "lưỡi cưa", "cưa sắt"),
     "notebook": ("vở", "quyển vở", "sổ"),
     "book": ("quyển sách", "cuốn sách", "sách giáo khoa", "sách vở"),
     "paper": ("tờ giấy", "giấy"),

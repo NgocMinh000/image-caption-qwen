@@ -632,6 +632,80 @@ def fallback_caption(counts):
     return f"Trong cảnh có {joined(parts)}."
 
 
+# Verbs of handling an object. Wearing verbs are left out: the person template already
+# says what someone wears, and "kéo" is also scissors.
+ACTION_VERBS = (
+    "làm việc với",
+    "công việc với",
+    "thao tác với",
+    "sử dụng",
+    "cầm",
+    "nắm",
+    "giữ",
+    "xách",
+    "vác",
+    "dùng",
+    "đẩy",
+    "lái",
+    "dắt",
+)
+_ACTION = re.compile(
+    r"(?<!\w)("
+    + "|".join(re.escape(v) for v in sorted(ACTION_VERBS, key=len, reverse=True))
+    + r")(?!\w)(?=((?:\s+[^\s,.;:!?]+){1,6}))",
+    re.I,
+)
+
+
+def actions(text):
+    """[(phrase, label)] for "verb ... thing" in `text`: a handling verb and the first
+    catalog thing within the next six words of its clause ("cầm cưa tay", "làm việc
+    với bộ phận lưỡi cưa"). A name that is also a verb ("cưa") is a noun here."""
+    found = []
+    for match in _ACTION.finditer(text or ""):
+        window = match.group(2)
+        later = _ACTION.search(window)  # the next verb starts its own action
+        if later:
+            window = window[: later.start()]
+        for phrase, kind, value in terms(window):
+            if kind == "label" and concept(value) != "person":
+                end = window.lower().find(phrase)
+                end = len(window) if end < 0 else end + len(phrase)
+                found.append(((match.group(1) + window[:end]).strip(), value))
+                break
+    return found
+
+
+def unsupported_actions(caption, allowed):
+    """Actions in `caption` on a thing whose family is not in `allowed` (the families
+    of confirmed relations' objects and of actions the facts themselves state)."""
+    return [(phrase, label) for phrase, label in actions(caption) if concept(label) not in allowed]
+
+
+def drop_clauses(caption, bad):
+    """`caption` without the comma clauses for which `bad(clause)` holds; (text, cut).
+
+    "Người đàn ông áo nâu cúi vào máy, tay cầm cưa tay." keeps its subject and loses
+    only ", tay cầm cưa tay". A sentence whose first clause is bad goes whole: the rest
+    would have no subject. The 2B model's rewrite tends to copy the draft unchanged,
+    so this cut is what removes an unsupported action.
+    """
+    kept, cut = [], []
+    for sentence in re.split(r"(?<=[.!?])\s+", caption.strip()):
+        if not bad(sentence):
+            kept.append(sentence)
+            continue
+        end = sentence[-1] if sentence[-1:] in ".!?" else "."
+        clauses = [c.strip() for c in sentence.rstrip(".!?").split(",")]
+        if bad(clauses[0]):
+            cut.append(sentence)
+            continue
+        good = [c for c in clauses if not bad(c)]
+        cut += [c for c in clauses if bad(c)]
+        kept.append(", ".join(good) + end)
+    return " ".join(kept).strip(), cut
+
+
 def unsupported_terms(caption, supported):
     """[(phrase, label)] for catalog things the caption names outside `supported`.
 
@@ -1026,20 +1100,31 @@ def clean_caption(text):
     return " ".join(caption.split()), removed
 
 
-def check_caption(ask, views, caption, removed, objects, facts, counts, config):
+def check_caption(ask, views, caption, removed, objects, facts, counts, config, relations=()):
     """Ask about unverified things the caption names; rewrite them out, then drop.
 
     Supported: the verified labels and whatever the facts themselves name (the
     clothes in a person's description). Anything else gets a yes/no question on the
     scene; below `caption_keep` it is rewritten out once, and sentences still naming
-    it are dropped. An empty result falls back to a caption built from the counts.
+    it are dropped. Handling a thing ("cầm cưa tay", "làm việc với lưỡi cưa") needs a
+    confirmed relation with a thing of that family, or the facts saying so; B4
+    already asked, so an action without one is rewritten out and then dropped the
+    same way, with no new question. An empty result falls back to the counts.
     """
     supported = {o["verified_label"] for o in objects if o["status"] in ("confirmed", "corrected")}
     supported |= {value for _, kind, value in terms(facts) if kind == "label"}
+    by_id = {o["id"]: o for o in objects}
+    allowed = {
+        concept(by_id[r["object_id"]]["verified_label"])
+        for r in relations
+        if r["status"] == "confirmed" and (by_id.get(r["object_id"]) or {}).get("verified_label")
+    }
+    allowed |= {concept(label) for _, label in actions(facts)}
     report = {
         "draft": caption,
         "read_text_removed": list(removed),
         "checks": [],
+        "actions": [],
         "rewritten": False,
         "dropped": [],
     }
@@ -1065,11 +1150,19 @@ def check_caption(ask, views, caption, removed, objects, facts, counts, config):
         return bad
 
     bad = judge(unsupported_terms(caption, supported))
-    if bad:
-        names = ", ".join(sorted({option_text(label) for _, label in bad}))
+    acts = unsupported_actions(caption, allowed)
+    report["actions"] = [{"phrase": phrase, "label": label} for phrase, label in acts]
+    if bad or acts:
+        problems = []
+        if bad:
+            names = ", ".join(sorted({option_text(label) for _, label in bad}))
+            problems.append(f"Trong ảnh không có: {names}.")
+        if acts:
+            doing = ", ".join(dict.fromkeys(phrase for phrase, _ in acts))
+            problems.append(f"Không ai đang: {doing}; vật có thể ở đó nhưng không ai cầm hay dùng.")
         prompt = (
-            f"{facts}\n\nBản nháp: {caption}\nTrong ảnh không có: {names}. Viết lại bản nháp, bỏ "
-            "các vật đó, giữ nguyên phần còn lại, sửa ít nhất có thể. Chỉ trả caption."
+            f"{facts}\n\nBản nháp: {caption}\n{' '.join(problems)} Viết lại bản nháp, bỏ các "
+            "điều đó, giữ nguyên phần còn lại, sửa ít nhất có thể. Chỉ trả caption."
         )
         caption, more = clean_caption(
             ask.write([views.scene], prompt, config["caption_max_tokens"], "rewrite")
@@ -1079,6 +1172,9 @@ def check_caption(ask, views, caption, removed, objects, facts, counts, config):
         bad = judge(unsupported_terms(caption, supported))
         if bad:
             caption, report["dropped"] = drop_sentences(caption, [p for p, _ in bad])
+        if unsupported_actions(caption, allowed):
+            caption, cut = drop_clauses(caption, lambda x: unsupported_actions(x, allowed))
+            report["dropped"] += cut
     if not caption:
         caption = fallback_caption(counts)
         report["fallback"] = True
@@ -1117,7 +1213,9 @@ def run(backend, image, rows, directory, config, emit=None):
     caption, removed, facts, counts = write_caption(ask, views, objects, relations, boxes, config)
     tick = lap("write", tick)
     emit("check")
-    caption, report = check_caption(ask, views, caption, removed, objects, facts, counts, config)
+    caption, report = check_caption(
+        ask, views, caption, removed, objects, facts, counts, config, relations
+    )
     lap("check", tick)
     for obj in objects:
         obj.setdefault("description_vi", "")

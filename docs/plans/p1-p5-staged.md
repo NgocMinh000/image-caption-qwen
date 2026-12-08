@@ -126,5 +126,6 @@ Lần chạy lại thứ nhất còn 4 lỗi, đã sửa tiếp:
 7. Tên tự gọi không có trong danh mục ("đùi cày", "băng dính") cũng giữ nhãn thắng dưới 0,8 lại ở `uncertain`; trước đó chỉ tên thuộc họ khác mới làm vậy.
 8. Đồ gắn cố định (đèn, điều hòa, tủ lạnh, máy giặt, camera an ninh) không được hỏi động từ.
 9. Prompt caption bỏ danh sách nơi chốn ví dụ (model đã viết "không có đường phố hay lớp học") và thêm "không nêu những gì không có".
+10. Soát caption thêm hành động (cầm, dùng, vác, xách, đẩy, dắt, làm việc với + vật): hành động không có tương tác đã xác nhận với vật cùng họ, và không do dòng sự thật nói, bị viết lại, rồi chỉ mệnh đề chứa nó bị cắt; câu chỉ bỏ hẳn khi mệnh đề đầu chứa nó (mechanic-1: cái cưa treo trên tường bị viết thành người cầm cưa, rồi chi tiết của cưa chuyển sang người thứ hai).
 
 Chi phí: mỗi vùng thêm 1 lượt sinh ngắn (≤ 16 token) và gấp đôi số forward trắc nghiệm (4 thay vì 2).

@@ -227,3 +227,64 @@ def test_one_object_with_labels_of_two_families_becomes_one_detection():
     assert [a["label"] for a in hoe["alternatives"]] == ["hoe", "baseball bat"]
     # The higher of the merged box's score and the label's listed one.
     assert hoe["alternatives"][0] == {"label": "hoe", "score": 0.3, "source": "merged"}
+
+
+def test_actions_are_a_handling_verb_and_the_thing_after_it():
+    assert staged.actions("tay cầm cưa tay màu bạc") == [("cầm cưa tay", "handsaw")]
+    assert staged.actions("tập trung vào công việc với bộ phận lưỡi cưa và tay cầm rõ nét") == [
+        ("công việc với bộ phận lưỡi cưa", "handsaw")
+    ]
+    assert staged.actions("tay cầm cưa và dùng búa") == [("dùng búa", "hammer")]
+    assert staged.actions("mặc áo đỏ, đeo ba lô, cầm người") == []  # wearing is not handling
+
+
+def test_the_caption_check_removes_actions_no_relation_confirmed(tmp_path):
+    # mechanic-1: the saw hung on the wall; the caption put it in both men's hands.
+    draft = (
+        "Người đàn ông áo nâu tay cầm cưa tay màu bạc. "
+        "Người kia tập trung vào công việc với bộ phận lưỡi cưa. "
+        "Một người cầm hai túi trái cây."
+    )
+    backend = StagedBackend(prefer=["có"], texts={"Bản nháp": draft})  # the rewrite ignores it
+    objects = [
+        {"id": "p", "status": "confirmed", "verified_label": "person"},
+        {"id": "s", "status": "confirmed", "verified_label": "handsaw"},
+        {"id": "b", "status": "confirmed", "verified_label": "plastic bag"},
+    ]
+    relations = [{"subject_id": "p", "object_id": "b", "status": "confirmed"}]
+    caption, report = staged.check_caption(
+        staged.Asker(backend, tmp_path, CONFIG),
+        staged.Views(Image.new("RGB", (64, 48)), CONFIG),
+        draft,
+        [],
+        objects,
+        "- Người đàn ông.\n- Cưa tay màu bạc.",
+        {"people": 1, "things": ["cưa tay"]},
+        CONFIG,
+        relations,
+    )
+    # Only the clauses with the saw go; holding the bag is confirmed (one family with
+    # the handbag "túi" names).
+    assert caption == "Một người cầm hai túi trái cây."  # no clause without the saw remained
+    assert [a["phrase"] for a in report["actions"]] == [
+        "cầm cưa tay",
+        "công việc với bộ phận lưỡi cưa",
+    ]
+    assert report["rewritten"] and len(report["dropped"]) == 2
+    rewrite = [prompt for kind, prompt in backend.calls if kind == "write"][-1]
+    assert "Không ai đang: cầm cưa tay, công việc với bộ phận lưỡi cưa" in rewrite
+
+
+def test_only_the_clause_with_the_action_is_cut():
+    draft = (
+        "Người đàn ông mặc áo sơ mi nâu cúi đầu chăm chú vào máy móc, tay cầm cưa tay màu "
+        "bạc đang thao tác kỹ lưỡng. Người kia mặc áo thun tím cũng cúi thấp người, tập "
+        "trung vào công việc với bộ phận lưỡi cưa và tay cầm rõ nét. Cả hai cùng làm việc "
+        "với máy móc trong không gian tối."
+    )
+    caption, cut = staged.drop_clauses(draft, lambda x: staged.unsupported_actions(x, set()))
+    assert caption == (
+        "Người đàn ông mặc áo sơ mi nâu cúi đầu chăm chú vào máy móc. Người kia mặc áo thun "
+        "tím cũng cúi thấp người. Cả hai cùng làm việc với máy móc trong không gian tối."
+    )
+    assert len(cut) == 2

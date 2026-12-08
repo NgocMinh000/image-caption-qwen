@@ -154,7 +154,7 @@ Sau đó:
 - mỗi vật được tả bằng một lượt sinh ngắn. Khi chắc (xác suất ≥ 0,7 và mọi thứ tự đồng ý) câu bắt đầu bằng tên đã kiểm chứng; nếu không, tên chỉ là gợi ý, và lời tả gọi vật thuộc họ khác thì vật thành `uncertain`;
 - người được tả theo mẫu Người / Tóc / Áo / Quần hoặc váy / Mũ / Phụ kiện / Tư thế (`attributes_vi`); box có cạnh dưới 40 px không được tả chi tiết;
 - mỗi cặp người × vật chạm nhau được hỏi động từ, có đáp án "không tương tác". Đồ đeo (đồng hồ, kính, mũ, khẩu trang, khuyên tai) chỉ có "đeo" hoặc "đội". Đồ gắn cố định (đèn, điều hòa, tủ lạnh, camera) không được hỏi. Tương tác vào caption khi xác suất ≥ 0,6 và các thứ tự đồng ý;
-- caption được viết từ các sự thật đó trên ảnh toàn cảnh khoảng 576 token. Vật trong 6 nhóm mà caption nhắc nhưng chưa kiểm chứng được hỏi có/không; xác suất "có" dưới 0,5 thì caption được viết lại một lần, rồi câu còn nhắc vật đó bị bỏ.
+- caption được viết từ các sự thật đó trên ảnh toàn cảnh khoảng 576 token. Vật trong 6 nhóm mà caption nhắc nhưng chưa kiểm chứng được hỏi có/không; xác suất "có" dưới 0,5 thì caption được viết lại một lần, rồi câu còn nhắc vật đó bị bỏ. Hành động cầm/dùng/vác/xách/đẩy/dắt/làm việc với một vật cũng được soát: phải có tương tác đã xác nhận với vật cùng họ, hoặc chính dòng sự thật nói vậy, nếu không thì hành động bị viết lại rồi bỏ như trên (không hỏi thêm).
 
 Chữ đọc từ ảnh (trong ngoặc kép hoặc chữ in hoa) bị lọc khỏi mô tả và caption. `caption_check` lưu bản nháp và từng bước soát. Ngưỡng chỉnh được qua override `accept`, `agree`, `relation_accept`, `permutations`, `open_naming`, `max_people`.
 
@@ -279,7 +279,7 @@ Kết quả lưu ở dạng cũ (mọi box trong `objects`) cũng chấm đượ
 
 Assets processor/tokenizer đúng revision nằm trong `assets/region-token-processor/`, phục vụ kiểm thử phần mềm. Các kiểm thử native dùng tiny model ngẫu nhiên và fixture output. Nghiệm thu GPU với weights Huihui thật, chất lượng nhận dạng và latency/VRAM vẫn cần thực hiện trên máy có checkpoint.
 
-Kiểm chứng ngày 03/12/2026 gồm 172 kiểm thử qua và lint qua. Bộ kiểm thử bao gồm:
+Kiểm chứng ngày 03/12/2026 gồm 175 kiểm thử qua và lint qua. Bộ kiểm thử bao gồm:
 - pipeline ảnh với model thay thế, hậu xử lý OWLv2 thật, ánh xạ bbox, native tensor injection/MRoPE, JSON, chọn vùng;
 - profile v2: prompt chia nhỏ, NMS, fusion, crop qua processor thật với tiny model;
 - profile v3: tự gọi tên trước trắc nghiệm, danh sách đáp án, quyết định theo xác suất và độ đồng thuận giữa các thứ tự, ngưỡng người không có thật, tên chỉ làm gợi ý khi chưa chắc, triệt thiên vị vị trí, gộp box cùng vật khác họ, lọc trùng, mẫu mô tả người, cặp tương tác, soát caption, toàn luồng với model kịch bản, chấm chữ cái và ép mẫu khi sinh trên tiny model với tokenizer thật;
