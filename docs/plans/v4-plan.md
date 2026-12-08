@@ -122,6 +122,12 @@ Lưu ý runtime: checkpoint 4B được lưu bằng Transformers 5.3 (`processor
 
 **Xong khi:** toàn luồng chạy với model kịch bản, và có số đo trên field-20 ghi ở cuối file.
 
+**Đã làm (08/12/2026):**
+- `app/object_check.py`: ứng viên `class` là lớp của nhãn detector hoặc Qwen, rồi lớp của các nhãn thay thế (tối đa 5), cộng `background`, `other`; box người có thêm `not_real_person` (poster, màn hình, gương, tượng). Thuộc tính đi theo lớp vừa chọn; ảnh hồng ngoại không hỏi màu. Trạng thái: lớp ứng viên thì `confirmed`; `other` hoặc xác suất lớp < `class_min_p` (0,5) thì `uncertain`; `background` hoặc `not_real_person` thì `rejected` (đưa vào `candidates`).
+- `app/v4.py` điều phối toàn luồng; `pipeline.run_image` nạp Qwen trước vì cổng ảnh quyết định detector hỏi gì. Vùng chữ được lưu crop và đặt `needs_ocr` khi `legibility` là clear / blurry / partly_covered và box không `too_small`.
+- **Jump-forward decoding** (`constrained.jump_forward`): token bắt buộc của template (khoá, ngoặc) được nạp thành cụm trong một forward. Mỗi forward trên V100 bị giới hạn bởi CPU (khoảng 1.100 kernel/token vì Gated DeltaNet chạy bằng PyTorch thuần, 62 ms/token), nên cách này giảm thời gian một vật có đủ thuộc tính người từ 8,4 s xuống 1,5 s. Đã kiểm: cụm token cho cùng logits với từng token (sai lệch 0,002, FP16), và tiny model cho kết quả giống greedy từng bước.
+- Qwen grounding mặc định chỉ còn `text_region` và `trace`. Thử trên ảnh thật: nhóm `weapon_like` gọi ván trượt là gậy, còn nhóm `entrance` chỉ lặp lại box detector.
+
 ## G5. Caption và kiểm tra theo JSON
 
 1. Viết caption từ các dòng sự thật dựng từ JSON: cấp ảnh, người, vật, dấu vết, vùng chữ (chỉ nói "có biển số", không nói nội dung). LLM được tự viết quan hệ giữa các vật.
@@ -136,6 +142,8 @@ Lưu ý runtime: checkpoint 4B được lưu bằng Transformers 5.3 (`processor
 3. Bỏ `relate`, `predicates` và phần soát hành động trong caption.
 
 **Xong khi:** có kiểm thử cho từng loại lỗi soát, và caption field-20 không còn lỗi thuộc các loại trên.
+
+**Đã làm (08/12/2026):** `app/caption_v4.py`. Các dòng sự thật chỉ lấy vật `confirmed`. Soát bằng code năm loại: `unsupported` (kể cả tên hình dạng như "vật có hình dạng giống súng" khi JSON không có lớp đó), `colour` (màu trong vòng 3 từ sau vật hoặc áo/quần/mũ, so với màu trong JSON), `infrared_colour`, `count` (chỉ khi số ≥ 2 lớn hơn số trong JSON), `weapon_name`; chữ đọc từ ảnh bị xoá bằng regex như trước. Sai thì viết lại một lần, còn sai thì cắt mệnh đề. Các hàm dùng chung (`drop_clauses`, `clean_caption`…) chuyển sang `app/caption_text.py`, phần dựng ảnh sang `app/views.py`.
 
 ## G6. Đầu ra, giao diện, đánh giá
 
@@ -198,3 +206,19 @@ Có thể bắt đầu G6.3–G6.4 (bộ chấm và nháp đáp án) ngay sau G1
 - Thang là **0–1000**, cả khi ghi lẫn khi đọc box.
 - Model đặt tâm gần đúng, nhưng các box trong một cảnh thường cùng một kích thước (ví dụ 185×350 cho cả 4 hình). Box của Qwen vì thế chỉ là đề xuất vùng thô; phải đo trên ảnh thật (`benchmark_qwen.py`) mới quyết định được G2.
 - Bản abliterated và bản gốc gần như nhau, nên abliteration không phải nguyên nhân.
+
+### G4–G5 (08/12/2026, chạy thử một ảnh COCO 640×480, không phải field-20)
+
+Ảnh `000000087038` (sân trượt ván, có người, xe đạp, chữ trên tường), V100, FP16:
+
+| Bước | Ban đầu (4 nhóm grounding, sinh từng token) | Jump-forward, 2 nhóm grounding |
+|---|---|---|
+| Cổng ảnh | 5,3 s | 1,7 s |
+| Detector (DINO + OWLv2, 9 nhóm) | 13,7 s | (dùng lại) |
+| Qwen grounding | 35,7 s | 19,3 s (vùng chữ 15,9 s / 251 token) |
+| Kiểm chứng + thuộc tính | 40,2 s (22 vật) | 10,7 s (17 vật) |
+| Caption | 7,3 s | 9,2 s |
+| Tổng (không tính nạp model) | 102 s | 41 s + detector ≈ 55 s |
+
+Đây là số đo runtime, chưa phải số đo chất lượng: chất lượng cần đáp án field-20 (G6).
+

@@ -107,6 +107,57 @@ PROFILES = {
         },
     },
 }
+PROFILES["v4"] = {
+    "title": "v4 · JSON hiện trường + caption",
+    "detection": copy.deepcopy(PROFILES["v3"]["detection"]),
+    "selection": {
+        "max_regions": 16,
+        "max_people": 20,
+        "max_text_regions": 8,
+        "max_traces": 6,
+        "min_side": 20,
+        "text_min_side": 6,
+        "min_area": 0.0005,
+        "rank_by_area": True,
+        "contain_threshold": 0.8,
+        "dedup_iou": 0.5,
+        "max_per_label": 3,
+        "person_weight": 2.0,
+    },
+    "caption": {
+        "visual": "v4",
+        "thinking": False,
+        "seed": 0,
+        "block_cjk": True,
+        # pictures
+        "context_tokens": 256,  # overview with the red box, in every object question
+        "caption_tokens": 576,  # overview for the gate and the caption
+        "crop_padding": 0.15,
+        "crop_min_tokens": 64,
+        "crop_max_tokens": 256,
+        # G3 gate
+        "gate_tokens": 160,
+        # G2 Qwen grounding: the groups detectors find poorly (v4-plan.md)
+        "qwen_grounding": ["text_region", "trace"],
+        "grounding_picture_tokens": 1024,
+        "grounding_tokens": 512,
+        "grounding_merge_iou": 0.5,
+        "qwen_score": 0.35,
+        # G2 geometry
+        "attribute_min_side": {"person": 40, "text_region": 0, "default": 24},
+        "text_min_height": 12,
+        "parent_min_share": 0.5,
+        # G4 per-object JSON
+        "max_classes": 5,
+        "alternatives_min_score": 0.05,
+        "class_min_p": 0.5,
+        "object_tokens": 160,
+        "duplicate_iou": 0.5,
+        "duplicate_contain": 0.8,
+        # G5 caption
+        "caption_max_tokens": 200,
+    },
+}
 DEFAULT_PROFILE = "v3"
 
 # What an experimenter may change per run, with bounds.
@@ -122,8 +173,9 @@ OVERRIDES = {
     "permutations": ("caption", None, 1, 8),
     "agree": ("caption", None, 0.0, 1.0),
     "open_naming": ("caption", None, 0, 1),
+    "class_min_p": ("caption", None, 0.05, 0.95),
 }
-FLOAT_OVERRIDES = {"accept", "relation_accept", "agree"}
+FLOAT_OVERRIDES = {"accept", "relation_accept", "agree", "class_min_p"}
 
 
 def resolve(name=DEFAULT_PROFILE, overrides=None):

@@ -41,19 +41,24 @@ import re
 import time
 from pathlib import Path
 
-from PIL import Image, ImageDraw
-
-from app import crops
+from app.caption_text import (
+    clean_caption,
+    drop_clauses,
+    drop_sentences,
+    joined,
+    number_vi,
+    strip_caption_prefix,  # noqa: F401  (tests import it from here)
+)
 from app.constrained import parse_slots
 from app.grounding_catalog import CONCEPT_FAMILIES, LABEL_GROUP, LABEL_VI
 from app.naming import VERB_LIKE, head, resolve, strip_read_text, terms
 from app.selection import APPAREL, contained
+from app.views import GREEN, RED, Views
 from app.vision_results import canonical, catalog_label, concept, iou
 
 STAGED_VERSION = "staged-v2-name-verify-describe-relate-write-check"
 SYSTEM = "Bạn nhìn ảnh và trả lời ngắn gọn, chính xác, chỉ bằng tiếng Việt."
 LETTERS = "ABCDEFGH"
-RED, GREEN = (255, 32, 32), (0, 200, 83)
 
 BACKGROUND, OTHER, DEPICTION = "@background", "@other", "@depiction"
 # The model's own name for the region, when the catalog cannot place it; its text is
@@ -91,65 +96,6 @@ PERSON_PROMPT = (
     + "\n".join(f"{slot}: ({hint})" for slot, hint in PERSON_HINTS.items())
     + "\nKhông đọc chữ trong ảnh, không đoán danh tính hay ý định."
 )
-
-
-# --- images -------------------------------------------------------------------------
-def sized(image, max_tokens, min_tokens=1):
-    """`image` resized to a Qwen grid of at most `max_tokens` visual tokens."""
-    size = crops.fit(*image.size, min_tokens * crops.FACTOR**2, max_tokens * crops.FACTOR**2)
-    return image.resize(size, Image.BICUBIC)
-
-
-def draw_boxes(image, boxes, scale=(1.0, 1.0), offset=(0, 0)):
-    """A copy of `image` with each (box, colour) outlined; boxes in source pixels."""
-    marked = image.copy()
-    pen = ImageDraw.Draw(marked)
-    width = max(2, round(min(marked.size) / 160))
-    for box, colour in boxes:
-        x1, y1, x2, y2 = (
-            (box[0] - offset[0]) * scale[0],
-            (box[1] - offset[1]) * scale[1],
-            (box[2] - offset[0]) * scale[0],
-            (box[3] - offset[1]) * scale[1],
-        )
-        pen.rectangle([x1, y1, max(x1 + 1, x2), max(y1 + 1, y2)], outline=colour, width=width)
-    return marked
-
-
-class Views:
-    """The pictures each question shows, built from one source image."""
-
-    def __init__(self, image, config):
-        self.image, self.config = image, config
-        self.context = sized(image, config["context_tokens"])
-        self.scene = sized(image, config["caption_tokens"])
-
-    def overview(self, boxes, picture=None):
-        picture = self.context if picture is None else picture
-        scale = (picture.width / self.image.width, picture.height / self.image.height)
-        return draw_boxes(picture, boxes, scale)
-
-    def crop(self, boxes, padding=None):
-        """The area around every box, enlarged to its own grid, boxes outlined."""
-        config = self.config
-        union = [
-            min(b[0] for b, _ in boxes),
-            min(b[1] for b, _ in boxes),
-            max(b[2] for b, _ in boxes),
-            max(b[3] for b, _ in boxes),
-        ]
-        area = crops.expand(
-            union, self.image.size, config["crop_padding"] if padding is None else padding
-        )
-        piece = self.image.crop(area)
-        size = crops.fit(
-            *piece.size,
-            config["crop_min_tokens"] * crops.FACTOR**2,
-            config["crop_max_tokens"] * crops.FACTOR**2,
-        )
-        piece = piece.resize(size, Image.BICUBIC)
-        scale = (size[0] / max(1, area[2] - area[0]), size[1] / max(1, area[3] - area[1]))
-        return draw_boxes(piece, boxes, scale, offset=area[:2]), area
 
 
 # --- B1: candidate labels and the decision ------------------------------------------
@@ -568,14 +514,6 @@ def propose_pairs(people, things, boxes, per_thing=2, limit=24):
 
 
 # --- B5/B6: caption facts and checks ------------------------------------------------
-def number_vi(count):
-    return "một" if count == 1 else str(count)
-
-
-def joined(items):
-    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " và " + items[-1]
-
-
 def scene_facts(objects, relations, boxes, max_people=8, max_things=10):
     """Lines of verified facts for the caption prompt, and the counts behind them."""
     accepted = [o for o in objects if o["status"] in ("confirmed", "corrected")]
@@ -681,30 +619,6 @@ def unsupported_actions(caption, allowed):
     return [(phrase, label) for phrase, label in actions(caption) if concept(label) not in allowed]
 
 
-def drop_clauses(caption, bad):
-    """`caption` without the comma clauses for which `bad(clause)` holds; (text, cut).
-
-    "Người đàn ông áo nâu cúi vào máy, tay cầm cưa tay." keeps its subject and loses
-    only ", tay cầm cưa tay". A sentence whose first clause is bad goes whole: the rest
-    would have no subject. The 2B model's rewrite tends to copy the draft unchanged,
-    so this cut is what removes an unsupported action.
-    """
-    kept, cut = [], []
-    for sentence in re.split(r"(?<=[.!?])\s+", caption.strip()):
-        if not bad(sentence):
-            kept.append(sentence)
-            continue
-        end = sentence[-1] if sentence[-1:] in ".!?" else "."
-        clauses = [c.strip() for c in sentence.rstrip(".!?").split(",")]
-        if bad(clauses[0]):
-            cut.append(sentence)
-            continue
-        good = [c for c in clauses if not bad(c)]
-        cut += [c for c in clauses if bad(c)]
-        kept.append(", ".join(good) + end)
-    return " ".join(kept).strip(), cut
-
-
 def unsupported_terms(caption, supported):
     """[(phrase, label)] for catalog things the caption names outside `supported`.
 
@@ -720,16 +634,6 @@ def unsupported_terms(caption, supported):
             seen.add(value)
             found.append((phrase, value))
     return found
-
-
-def drop_sentences(caption, phrases):
-    """`caption` without the sentences naming any of `phrases`; (text, dropped)."""
-    sentences = re.split(r"(?<=[.!?])\s+", caption.strip())
-    kept, dropped = [], []
-    for sentence in sentences:
-        found = {p for p, _, _ in terms(sentence)}
-        (dropped if found & set(phrases) else kept).append(sentence)
-    return " ".join(kept).strip(), dropped
 
 
 # --- the model calls ----------------------------------------------------------------
@@ -1089,26 +993,6 @@ def write_caption(ask, views, objects, relations, boxes, config):
     text = ask.write([views.scene], prompt, config["caption_max_tokens"], "caption")
     caption, removed = clean_caption(text)
     return caption, removed, facts, counts
-
-
-CAPTION_PREFIX = re.compile(r"^(?:(?:ảnh|hình)\s*\d+|toàn cảnh)\s*[:.\-–]\s*", re.I)
-
-
-def strip_caption_prefix(caption, repairs):
-    """Drop a leading "Ảnh 1:" / "Toàn cảnh:" the model copies from the prompt."""
-    cleaned = CAPTION_PREFIX.sub("", caption, count=1)
-    if cleaned != caption:
-        repairs.append("stripped_caption_prefix")
-        cleaned = cleaned[:1].upper() + cleaned[1:]
-    return cleaned
-
-
-def clean_caption(text):
-    repairs = []
-    caption = strip_caption_prefix(" ".join((text or "").split()), repairs)
-    caption = re.sub(r"\bR\d+\b", "", caption)  # an ID the model may still echo
-    caption, removed = strip_read_text(caption)
-    return " ".join(caption.split()), removed
 
 
 def check_caption(ask, views, caption, removed, objects, facts, counts, config, relations=()):

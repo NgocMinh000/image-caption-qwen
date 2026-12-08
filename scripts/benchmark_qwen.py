@@ -74,7 +74,7 @@ def main():
     import torch
 
     from app.qwen_backend import load_runtime
-    from app.staged import sized
+    from app.views import sized
 
     args.output.mkdir(parents=True, exist_ok=False)
     torch.cuda.reset_peak_memory_stats()

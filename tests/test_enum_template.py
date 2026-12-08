@@ -140,3 +140,32 @@ def test_tokens_off_the_template_are_refused(tokenizer):
     wrong = [*template.literal('{"a": "'), *tokenizer.encode("maybe", add_special_tokens=False)]
     with pytest.raises(ValueError):
         template.walk(wrong)
+
+
+def test_jump_forward_matches_token_by_token_greedy_with_fewer_forwards(tiny, tokenizer):
+    from app.constrained import jump_forward
+
+    prompt = tokenizer("Describe:", return_tensors="pt")
+    length = prompt["input_ids"].shape[1]
+    template = EnumTemplate(tokenizer, length, fixed(PERSON), stops(tokenizer))
+    with torch.inference_mode():
+        out = tiny.generate(
+            **prompt,
+            do_sample=False,
+            max_new_tokens=template.budget,
+            logits_processor=transformers.LogitsProcessorList([template]),
+            eos_token_id=stops(tokenizer),
+            pad_token_id=stops(tokenizer)[0],
+            output_scores=True,
+            return_dict_in_generate=True,
+        )
+    greedy = out.sequences[0, length:].tolist()
+    expected = template.read(greedy, [s[0] for s in out.scores])
+    tokens, fields, forwards = jump_forward(tiny, dict(prompt), template)
+    assert tokens == greedy
+    assert {k: v["value"] for k, v in fields.items()} == {
+        k: v["value"] for k, v in expected.items()
+    }
+    for name in PERSON:
+        assert fields[name]["p"] == pytest.approx(expected[name]["p"], rel=1e-3)
+    assert forwards < len(greedy) / 2  # one forward per choice, not per token

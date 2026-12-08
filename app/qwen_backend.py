@@ -246,7 +246,7 @@ class QwenBackend:
     def prepare_turn(self, content, system, answer_prefix=""):
         """Processor inputs for one user turn; `content` mixes text and PIL images.
 
-        Images must already be sized to multiples of crops.FACTOR (staged.sized does
+        Images must already be sized to multiples of crops.FACTOR (views.sized does
         that); the processor is told to keep them and the grid is checked.
         Non-thinking: the template closes an empty <think> block.
         `answer_prefix` is text the answer is forced to start with.
@@ -327,20 +327,15 @@ class QwenBackend:
         import torch
         from transformers import LogitsProcessorList, StoppingCriteriaList
 
-        from app.constrained import EnumTemplate, SlotTemplate
+        from app.constrained import SlotTemplate
 
         config = config or {}
         inputs = self.move(self.prepare_turn(content, system, answer_prefix))
         length = int(inputs["input_ids"].shape[1])
         processors = LogitsProcessorList()
-        enum = None
         if template and "next_field" in template:
-            enum = EnumTemplate(
-                self.processor.tokenizer, length, template["next_field"], self.stop_ids()
-            )
-            processors.append(enum)
-            max_new_tokens = max(max_new_tokens, enum.budget)
-        elif template:
+            return self.write_enum(inputs, length, template, answer_prefix)
+        if template:
             slots = SlotTemplate(
                 self.processor.tokenizer,
                 length,
@@ -364,7 +359,6 @@ class QwenBackend:
                 use_cache=True,
                 logits_processor=processors,
                 stopping_criteria=StoppingCriteriaList([stopping]),
-                output_scores=enum is not None,
                 return_dict_in_generate=True,
             )
         output_ids = output.sequences[0, length:].detach().cpu()
@@ -377,10 +371,27 @@ class QwenBackend:
             "prompt_tokens": length,
             "ms": (time.perf_counter() - started) * 1000,
         }
-        if enum is not None:
-            steps = [step[0].detach().cpu() for step in output.scores]
-            answer["fields"] = enum.read(output_ids.tolist(), steps)
         return answer
+
+    def write_enum(self, inputs, length, template, answer_prefix=""):
+        """An EnumTemplate answer by jump-forward decoding (constrained.jump_forward)."""
+        from app.constrained import EnumTemplate, jump_forward
+
+        enum = EnumTemplate(
+            self.processor.tokenizer, length, template["next_field"], self.stop_ids()
+        )
+        started = time.perf_counter()
+        tokens, fields, forwards = jump_forward(self.model, inputs, enum)
+        text = self.processor.tokenizer.decode(tokens, skip_special_tokens=True)
+        return {
+            "text": (answer_prefix + text).strip(),
+            "tokens": len(tokens),
+            "forwards": forwards,
+            "stop": "end_of_turn",
+            "prompt_tokens": length,
+            "ms": (time.perf_counter() - started) * 1000,
+            "fields": fields,
+        }
 
     def stop_ids(self):
         eos = self.model.generation_config.eos_token_id

@@ -37,7 +37,8 @@ def run_image(
     """One image through one profile (app/profiles.py); every step archived in `output`.
 
     on_event(stage, **details) reports progress: normalize, detect, select,
-    load_caption, verify, describe, relate, write, check, and done.
+    load_caption, verify, describe, relate, write, check, and done (v3); normalize,
+    load_caption, gate, detect, ground, select, check, caption, and done (v4).
     """
     config = profile if isinstance(profile, dict) else resolve(profile, overrides)
 
@@ -66,6 +67,32 @@ def run_image(
         image = decode(url)
         # Same bytes as normalized_sha256; a second PNG encode of a 50 MP image takes seconds.
         (output / "normalized.png").write_bytes(png_bytes(url))
+        if config["caption"]["visual"] == "v4" and not detect_only:
+            result = run_v4(
+                image,
+                metadata,
+                output,
+                config,
+                models_root,
+                detection_path,
+                detector_factory,
+                caption_loader,
+                progress,
+                emit,
+            )
+            result.update(
+                image=metadata,
+                profile=config,
+                archive={"run_id": run_id, "attempt_id": result.pop("attempt_id")},
+                total_ms=(time.perf_counter() - started) * 1000,
+            )
+            response = {"status": "ok", "result": result}
+            save(output / "caption" / result["archive"]["attempt_id"] / "response.json", response)
+            save(output / "response.json", response)
+            manifest.update(status="ok", operation="caption")
+            save(output / "manifest.json", manifest)
+            emit("done")
+            return result
         emit("detect")
         if detection_path is None:
             detector = detector_factory(
@@ -78,13 +105,7 @@ def run_image(
                 detector.close()
             new_forwards = source["detection_forwards"]
         else:
-            body = read(detection_path)
-            source = body["result"]
-            if body.get("status") != "ok" or source.get("status") != "ok":
-                raise ValueError("Incomplete archived detection")
-            for key in ("sha256", "normalized_sha256", "width", "height"):
-                if source["image"].get(key) != metadata[key]:
-                    raise ValueError("Archived detection does not match the input image")
+            source = load_detection(detection_path, metadata)
             new_forwards = 0
         evidence(source["objects"], image.width, image.height)
         save(output / "detection/response.json", {"status": "ok", "result": source})
@@ -166,6 +187,70 @@ def run_image(
         manifest.update(status="error", error=error["error"])
         save(output / "manifest.json", manifest)
         raise
+
+
+def load_detection(detection_path, metadata):
+    body = read(detection_path)
+    source = body["result"]
+    if body.get("status") != "ok" or source.get("status") != "ok":
+        raise ValueError("Incomplete archived detection")
+    for key in ("sha256", "normalized_sha256", "width", "height"):
+        if source["image"].get(key) != metadata[key]:
+            raise ValueError("Archived detection does not match the input image")
+    return source
+
+
+def run_v4(
+    image,
+    metadata,
+    output,
+    config,
+    models_root,
+    detection_path,
+    detector_factory,
+    caption_loader,
+    progress,
+    emit,
+):
+    """v4 (app/v4.py): Qwen first, since the scene gate decides what detection asks."""
+    from app import v4
+
+    emit("load_caption")
+    backend = caption_loader(models_root / QWEN_DIRECTORY)
+    attempt = output / "caption" / str(uuid.uuid4())
+    attempt.mkdir(parents=True)
+    used = {}
+
+    def detect(image_type):
+        if detection_path is not None:
+            source = load_detection(detection_path, metadata)
+            used["forwards"] = 0
+        else:
+            detector = detector_factory(
+                models_root, grounding=config["detection"].get("grounding", DEFAULT_GROUNDING)
+            )
+            try:
+                detector.load()
+                source = detect_image(
+                    image, metadata, detector, config["detection"], progress, image_type
+                )
+            finally:
+                detector.close()
+            used["forwards"] = source["detection_forwards"]
+        evidence(source["objects"], image.width, image.height)
+        save(output / "detection/response.json", {"status": "ok", "result": source})
+        save(attempt / "frozen-source.json", {"detection": source, "profile": config})
+        return source
+
+    result = v4.run(backend, image, detect, attempt, config, emit)
+    result.update(
+        caption_mode="v4",
+        detection_forwards=used.get("forwards", 0),
+        checkpoint=backend.manifest["checkpoint"],
+        runtime={"dtype": backend.manifest.get("dtype")},
+        attempt_id=attempt.name,
+    )
+    return result
 
 
 def main():

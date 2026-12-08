@@ -1,0 +1,437 @@
+"""G5: the caption, written from the JSON and checked against it by code.
+
+facts() turns the validated JSON into Vietnamese lines: the scene, each person's
+attributes, things with their colour, traces, text regions ("có biển số", never what
+it says) and entrances. The model writes 1-3 sentences from them and the overview; it
+may relate things to each other in its own words (scope: relations are not asked or
+verified).
+
+check() needs no model call. A caption is wrong where it
+  - names a catalog thing whose class the JSON does not hold (unsupported),
+  - gives a thing or a garment a colour the JSON does not (colour),
+  - gives any colour on an infrared image (infrared_colour),
+  - counts more of something than the JSON has (count),
+  - names a specific weapon ("dao", "súng", "dùi cui") instead of a shape (weapon_name),
+  - quotes text read off the image (read_text; removed by regex as before).
+A wrong caption is rewritten once with the problems listed; what is still wrong is
+cut clause by clause (caption_text.drop_clauses), and an empty result falls back to
+a caption built from the counts.
+"""
+
+import re
+
+from app.caption_text import clean_caption, drop_clauses, joined, number_vi
+from app.grounding_catalog import CATALOG, LABEL_CLASS, LABEL_VI
+from app.naming import terms
+from app.schema import CLASS_VI, UNKNOWN, VALUE_VI
+
+SYSTEM = "Bạn viết mô tả ảnh ngắn gọn, chính xác, chỉ bằng tiếng Việt."
+
+# --- facts --------------------------------------------------------------------------
+SCENE_ORDER = ("image_type", "indoor_outdoor", "place", "lighting", "weather")
+
+
+def known(value):
+    return value not in (None, UNKNOWN, "")
+
+
+def vi(value):
+    return VALUE_VI.get(value, value)
+
+
+def scene_line(scene):
+    parts = [vi(scene[f]) for f in SCENE_ORDER if known(scene.get(f)) and scene[f] != "other"]
+    if scene.get("infrared") == "yes":
+        parts.append("ảnh hồng ngoại đen trắng, không có màu")
+    if scene.get("backlit") == "yes":
+        parts.append("ngược sáng")
+    if known(scene.get("image_quality")) and scene["image_quality"] != "clear":
+        parts.append("ảnh " + vi(scene["image_quality"]))
+    if scene.get("scene_disturbed") == "yes":
+        parts.append("đồ đạc bị xáo trộn")
+    return "Bối cảnh: " + ", ".join(parts) + "." if parts else ""
+
+
+def garment(item, default):
+    if not isinstance(item, dict):
+        return None
+    kind = vi(item["type"]) if known(item.get("type")) else default
+    colour = vi(item["color"]) if known(item.get("color")) else None
+    if not known(item.get("type")) and colour is None:
+        return None
+    return f"{kind} {colour}" if colour else kind
+
+
+def person_line(obj, vehicles):
+    a = obj["attributes"]
+    who = []
+    if known(a.get("apparent_gender")):
+        who.append({"male": "nam", "female": "nữ"}[a["apparent_gender"]])
+    if known(a.get("age_group")):
+        who.append(vi(a["age_group"]))
+    parts = [", ".join(who) if who else "không rõ giới tính, tuổi"]
+    clothes = [g for g in (garment(a.get("upper"), "áo"), garment(a.get("lower"), "quần")) if g]
+    if clothes:
+        parts.append("mặc " + ", ".join(clothes))
+    if a.get("headwear") == "none":
+        parts.append("không đội mũ")
+    elif known(a.get("headwear")):
+        colour = a.get("headwear_color")
+        parts.append("đội " + vi(a["headwear"]) + (f" {vi(colour)}" if known(colour) else ""))
+    if a.get("mask") == "yes":
+        parts.append("đeo khẩu trang")
+    if known(a.get("face_visibility")) and a["face_visibility"] != "visible":
+        parts.append("mặt " + vi(a["face_visibility"]))
+    if known(a.get("pose")):
+        pose = vi(a["pose"])
+        ridden = vehicles.get(obj.get("parent_id"))
+        if a["pose"] == "on_vehicle" and ridden:
+            pose = "ngồi trên " + CLASS_VI[ridden["class"]]
+        parts.append(pose)
+    return "; ".join(parts)
+
+
+def thing_name(obj):
+    """Vietnamese name with colour: "xe máy đỏ", "vật dạng gậy đen"."""
+    name = CLASS_VI[obj["class"]]
+    colour = obj["attributes"].get("color")
+    return f"{name} {vi(colour)}" if known(colour) else name
+
+
+def thing_line(obj, people):
+    a = obj["attributes"]
+    text = thing_name(obj)
+    extra = []
+    if obj["group"] == "vehicle" and obj.get("rider_count"):
+        extra.append(f"{number_vi(obj['rider_count'])} người trên xe")
+    if obj["group"] == "device" and a.get("screen") == "on":
+        extra.append("màn hình đang sáng")
+    if obj["group"] == "entrance" and known(a.get("state")):
+        extra.append("đang " + vi(a["state"]))
+    placement = a.get("placement")
+    if known(placement):
+        owner = people.get(obj.get("parent_id"))
+        extra.append(
+            vi(placement) + (" của một người" if owner and placement != "on_ground" else "")
+        )
+    return text + (f" ({', '.join(extra)})" if extra else "")
+
+
+def facts(scene, objects, text_regions, traces, max_people=8, max_things=12):
+    """(lines, counts): the caption prompt's facts and what the check compares with.
+
+    Only confirmed objects count; uncertain ones are left out of the caption.
+    """
+    kept = [o for o in objects if o["status"] == "confirmed"]
+    people = [o for o in kept if o["group"] == "person"]
+    people.sort(key=lambda o: -o["area_ratio"])
+    vehicles = {o["id"]: o for o in kept if o["group"] == "vehicle"}
+    by_person = {o["id"]: o for o in people}
+    lines = [scene_line(scene)] if scene_line(scene) else []
+    described = [p for p in people if p["attributes_enabled"]][:max_people]
+    for k, person in enumerate(described, start=1):
+        lines.append(f"- Người {k}: {person_line(person, vehicles)}.")
+    far = len(people) - len(described)
+    if far:
+        lines.append(f"- {number_vi(far)} người khác ở xa hoặc quá nhỏ để tả.")
+    things = [o for o in kept if o["group"] != "person"]
+    things.sort(key=lambda o: -o["area_ratio"])
+    for obj in things[:max_things]:
+        lines.append(f"- {thing_line(obj, by_person)}.")
+    for trace in [t for t in traces if t["status"] == "confirmed"]:
+        lines.append(f"- Dấu vết: {thing_name(trace)}.")
+    texts = [t for t in text_regions if t["status"] == "confirmed"]
+    if texts:
+        tally = {}
+        for t in texts:
+            tally[CLASS_VI[t["class"]]] = tally.get(CLASS_VI[t["class"]], 0) + 1
+        shown = [f"{number_vi(n)} {name}" for name, n in tally.items()]
+        lines.append(f"- Có {joined(shown)} (không đọc nội dung).")
+    counts = {"people": len(people), "classes": {}}
+    for obj in kept + [t for t in traces if t["status"] == "confirmed"] + texts:
+        counts["classes"][obj["class"]] = counts["classes"].get(obj["class"], 0) + 1
+    return lines, counts
+
+
+def prompt(lines, counts, scene):
+    if len(lines) > (1 if lines and lines[0].startswith("Bối cảnh") else 0):
+        body = "Các điều đã xác định trong ảnh:\n" + "\n".join(lines)
+        if counts["people"]:
+            body += f"\nTổng cộng {counts['people']} người."
+        rule = (
+            "Chỉ nhắc người và vật có trong danh sách, cộng bối cảnh chung; được tả vị trí "
+            "và quan hệ giữa chúng theo những gì nhìn thấy. Màu, chi tiết của dòng nào chỉ "
+            "thuộc người hay vật của dòng đó."
+        )
+    else:
+        body = "\n".join(lines) or "Không có người hay vật nào được xác định."
+        rule = "Chỉ tả bối cảnh chung nhìn thấy, không nhắc người hay đồ vật cụ thể."
+    if scene.get("infrared") == "yes":
+        rule += " Ảnh hồng ngoại: không nói màu sắc."
+    return (
+        f"{body}\n\nViết 1 đến 3 câu tiếng Việt mô tả toàn cảnh. {rule} Vật giống vũ khí chỉ "
+        "gọi theo hình dạng như trong danh sách, không gọi là dao, súng hay dùi cui. Không đọc "
+        "chữ, biển số hay tên trong ảnh; không đoán danh tính, ý định. Không bắt đầu bằng "
+        '"Ảnh" hay "Trong ảnh". Chỉ trả caption.'
+    )
+
+
+def fallback(counts):
+    parts = [f"{number_vi(counts['people'])} người"] if counts["people"] else []
+    parts += [
+        f"{number_vi(n)} {CLASS_VI[c]}" for c, n in counts["classes"].items() if c != "person"
+    ]
+    return (
+        f"Trong cảnh có {joined(parts)}." if parts else "Không xác định được người hay vật cần tả."
+    )
+
+
+# --- check --------------------------------------------------------------------------
+COLOR_WORDS = {
+    "đen": ("black",),
+    "trắng": ("white",),
+    "xám": ("gray", "silver"),
+    "ghi": ("gray", "silver"),
+    "đỏ": ("red",),
+    "cam": ("orange",),
+    "vàng": ("yellow", "beige"),
+    "xanh lá": ("green",),
+    "xanh lục": ("green",),
+    "xanh dương": ("blue",),
+    "xanh lam": ("blue",),
+    "xanh nước biển": ("blue",),
+    "xanh": ("green", "blue"),
+    "nâu": ("brown", "beige"),
+    "hồng": ("pink",),
+    "tím": ("purple",),
+    "be": ("beige", "white", "brown"),
+    "kem": ("beige", "white"),
+    "bạc": ("silver", "gray", "white"),
+    "nhiều màu": ("multi",),
+    "sặc sỡ": ("multi",),
+}
+_COLOR = re.compile(
+    r"(?<!\w)("
+    + "|".join(re.escape(w) for w in sorted(COLOR_WORDS, key=len, reverse=True))
+    + r")(?!\w)",
+    re.I,
+)
+# Phrases where a colour word is no colour.
+NOT_COLOR = re.compile(r"(?<!\w)(?:vàng bạc|tiền bạc|bạc màu|xanh xao)(?!\w)", re.I)
+# Garment words and the JSON colour each is compared with.
+GARMENTS = {
+    "áo": "upper",
+    "quần": "lower",
+    "váy": "lower",
+    "mũ": "headwear_color",
+    "nón": "headwear_color",
+}
+_GARMENT = re.compile(r"(?<!\w)(áo|quần|váy|mũ|nón)(?!\w)", re.I)
+
+# Specific weapon names; the shape names of CLASS_VI ("vật có hình dạng giống súng")
+# are removed before searching, so they never count.
+WEAPON_WORDS = tuple(
+    sorted(
+        {LABEL_VI[x] for x in CATALOG["weapon_like"] if x != "stick"}
+        | {"dao", "súng", "dùi cui", "mã tấu", "kiếm", "lưỡi lê", "gậy bóng chày", "côn"},
+        key=len,
+        reverse=True,
+    )
+)
+_WEAPON = re.compile(r"(?<!\w)(" + "|".join(re.escape(w) for w in WEAPON_WORDS) + r")(?!\w)", re.I)
+SHAPE_CLASSES = {c: CLASS_VI[c] for c in ("blade_like", "stick_like", "gun_like")}
+SHAPE_NAMES = tuple(SHAPE_CLASSES.values())
+NUMBER_WORDS = {
+    "một": 1,
+    "hai": 2,
+    "ba": 3,
+    "bốn": 4,
+    "năm": 5,
+    "sáu": 6,
+    "bảy": 7,
+    "tám": 8,
+    "chín": 9,
+    "mười": 10,
+}
+_NUMBER = re.compile(
+    r"(?<!\w)(\d+|" + "|".join(NUMBER_WORDS) + r")\s+(?:(?:chiếc|cái|con|người|chiếc xe)\s+)?",
+    re.I,
+)
+
+
+def class_of_phrase(value):
+    return LABEL_CLASS.get(value)
+
+
+def json_colors(objects, people):
+    """{class: colours} of confirmed things; {"upper"|"lower"|"headwear_color": colours}."""
+    colours = {}
+    for obj in objects:
+        colour = obj["attributes"].get("color")
+        if known(colour):
+            colours.setdefault(obj["class"], set()).add(colour)
+    for person in people:
+        a = person["attributes"]
+        for key in ("upper", "lower"):
+            if isinstance(a.get(key), dict) and known(a[key].get("color")):
+                colours.setdefault(key, set()).add(a[key]["color"])
+        if known(a.get("headwear_color")):
+            colours.setdefault("headwear_color", set()).add(a["headwear_color"])
+    return colours
+
+
+def _shape_free(text):
+    for name in SHAPE_NAMES:
+        text = re.sub(re.escape(name), " ", text, flags=re.I)
+    return text
+
+
+def problems_in(caption, context):
+    """[(kind, phrase)] for every problem in `caption` (see module docstring)."""
+    found = []
+    text = caption or ""
+    present = context["classes"]
+    shape_free = _shape_free(text)
+    for cls, name in SHAPE_CLASSES.items():
+        if cls not in present and re.search(re.escape(name), text, re.I):
+            found.append(("unsupported", name))
+    for match in _WEAPON.finditer(shape_free):
+        found.append(("weapon_name", match.group(1)))
+    weapon_phrases = {p.lower() for _, p in found}
+    for phrase, kind, value in terms(shape_free):
+        if kind != "label" or phrase.lower() in weapon_phrases:
+            continue
+        cls = class_of_phrase(value)
+        if cls and cls not in present:
+            found.append(("unsupported", phrase))
+    clean = NOT_COLOR.sub(" ", text)
+    colours = list(_COLOR.finditer(clean))
+    if context["infrared"]:
+        found += [("infrared_colour", m.group(1)) for m in colours]
+    else:
+        found += colour_problems(clean, colours, context)
+    found += count_problems(text, context)
+    seen, unique = set(), []
+    for item in found:
+        if item not in seen:
+            seen.add(item)
+            unique.append(item)
+    return unique
+
+
+def colour_problems(text, colours, context):
+    """A colour within three words after a thing or garment the JSON colours otherwise.
+
+    Things with no colour in the JSON (unknown, or never asked) are not judged.
+    """
+    lowered, nouns = text.lower(), []
+    for phrase, kind, value in terms(text):
+        cls = class_of_phrase(value) if kind == "label" else None
+        if cls is None or cls not in context["classes"]:
+            continue  # unknown things are the unsupported check's job
+        start = lowered.find(phrase.lower())
+        while start >= 0:
+            nouns.append((start + len(phrase), cls))
+            start = lowered.find(phrase.lower(), start + 1)
+    for match in _GARMENT.finditer(text):
+        nouns.append((match.end(), GARMENTS[match.group(1).lower()]))
+    found = []
+    for colour in colours:
+        near = [
+            n
+            for n in nouns
+            if n[0] <= colour.start() and len(text[n[0] : colour.start()].split()) <= 3
+        ]
+        if not near:
+            continue
+        key = max(near)[1]
+        allowed = context["colors"].get(key)
+        if allowed and not set(COLOR_WORDS[colour.group(1).lower()]) & allowed:
+            found.append(("colour", colour.group(1)))
+    return found
+
+
+def count_problems(text, context):
+    found = []
+    for match in _NUMBER.finditer(text):
+        word = match.group(1).lower()
+        number = int(word) if word.isdigit() else NUMBER_WORDS[word]
+        if number < 2:
+            continue
+        rest = text[match.end() : match.end() + 40]
+        said = match.group(0) + rest
+        if re.match(r"(?:người)(?!\w)", rest, re.I) or "người" in match.group(0).lower():
+            have = context["people"]
+        else:
+            hits = terms(rest)
+            if not hits or not rest.lower().startswith(hits[0][0].lower()):
+                continue
+            cls = class_of_phrase(hits[0][2]) if hits[0][1] == "label" else None
+            if not cls:
+                continue
+            have = context["classes"].get(cls, 0)
+        if number > have:
+            found.append(("count", said.split(",")[0].split(".")[0].strip()))
+    return found
+
+
+def context_of(scene, objects, text_regions, traces, counts):
+    kept = [o for o in objects if o["status"] == "confirmed"]
+    people = [o for o in kept if o["group"] == "person"]
+    return {
+        "classes": dict(counts["classes"]),
+        "people": counts["people"],
+        "colors": json_colors(kept + [t for t in traces if t["status"] == "confirmed"], people),
+        "infrared": scene.get("infrared") == "yes",
+    }
+
+
+PROBLEM_VI = {
+    "unsupported": "không có trong ảnh: {}",
+    "colour": "sai màu: {}",
+    "infrared_colour": "ảnh hồng ngoại không có màu, bỏ: {}",
+    "count": "sai số lượng: {}",
+    "weapon_name": "không gọi tên vũ khí cụ thể ({}), chỉ gọi theo hình dạng",
+}
+
+
+def write_and_check(backend, picture, scene, objects, text_regions, traces, config, record=None):
+    """(caption, report) for one image."""
+    lines, counts = facts(scene, objects, text_regions, traces)
+    context = context_of(scene, objects, text_regions, traces, counts)
+    request = prompt(lines, counts, scene)
+
+    def ask(text, tag):
+        answer = backend.write([picture, text], SYSTEM, config.get("caption_max_tokens", 200))
+        if record:
+            record({"kind": tag, "prompt": text, **answer})
+        return clean_caption(answer["text"])
+
+    caption, removed = ask(request, "caption")
+    report = {
+        "facts": lines,
+        "draft": caption,
+        "read_text_removed": list(removed),
+        "problems": [list(p) for p in problems_in(caption, context)],
+        "rewritten": False,
+        "dropped": [],
+    }
+    problems = problems_in(caption, context)
+    if problems:
+        listed = "; ".join(PROBLEM_VI[k].format(p) for k, p in problems)
+        caption, more = ask(
+            f"{request}\n\nBản nháp: {caption}\nLỗi: {listed}. Viết lại bản nháp, sửa các lỗi "
+            "đó, giữ nguyên phần còn lại. Chỉ trả caption.",
+            "rewrite",
+        )
+        report["rewritten"] = True
+        report["read_text_removed"] += more
+        report["after_rewrite"] = [list(p) for p in problems_in(caption, context)]
+        if problems_in(caption, context):
+            caption, cut = drop_clauses(caption, lambda part: bool(problems_in(part, context)))
+            report["dropped"] = cut
+    if not caption:
+        caption = fallback(counts)
+        report["fallback"] = True
+    report["counts"] = counts
+    return caption, report

@@ -210,3 +210,61 @@ class EnumTemplate:
                 entry["p"] = math.prod((entry["p"], p))
             position += 1
         return result
+
+
+def jump_forward(model, inputs, template, max_forwards=256):
+    """Greedy decoding of an EnumTemplate answer, forced tokens fed in runs.
+
+    Generating token by token spends one forward per key, quote and brace although the
+    template already knows them; on a GPU where each forward is launch-bound (Qwen3.5's
+    Gated DeltaNet on the PyTorch path: ~60 ms per token on a V100) that is most of the
+    time. Here each forward takes the chosen value token together with every forced
+    token after it, so a forward happens once per choice (jump-forward decoding, as in
+    SGLang's compressed FSM). Greedy among the allowed tokens, as the HF path with
+    EnumTemplate would be.
+
+    `inputs` are the prompt's model inputs. Returns (tokens, fields, forwards):
+    fields is {field: {"value", "p"}} as EnumTemplate.read gives.
+    """
+    import torch
+
+    inner = getattr(model, "model", None)
+    if inner is not None and hasattr(inner, "rope_deltas"):
+        inner.rope_deltas = None
+    with torch.inference_mode():
+        out = model(**inputs, use_cache=True, logits_to_keep=1)
+        cache, logits = out.past_key_values, out.logits[0, -1]
+        device = logits.device
+        generated, confidence, forwards = [], {}, 1
+        while True:
+            _, action, allowed, name = template.walk(generated)
+            run = []
+            if action == "done":
+                break
+            if action == "choose":
+                scores = logits[allowed].float()
+                probs = torch.softmax(scores, dim=-1)
+                best = int(probs.argmax())
+                run.append(allowed[best])
+                confidence[name] = confidence.get(name, 1.0) * float(probs[best])
+            while True:
+                _, after, forced, _ = template.walk(generated + run)
+                if after != "force":
+                    break
+                run.append(forced[0])
+            generated += run
+            if after == "done":
+                break
+            if forwards >= max_forwards:
+                raise ValueError("EnumTemplate answer exceeded its forward budget")
+            out = model(
+                input_ids=torch.tensor([run], device=device),
+                past_key_values=cache,
+                use_cache=True,
+                logits_to_keep=1,
+            )
+            cache, logits = out.past_key_values, out.logits[0, -1]
+            forwards += 1
+    chosen, _, _, _ = template.walk(generated)
+    fields = {k: {"value": v, "p": confidence.get(k, 1.0)} for k, v in chosen.items()}
+    return generated, fields, forwards
