@@ -42,8 +42,8 @@ def test_single_owl_forward_splits_back_into_groups():
         "text_labels": ["person", "knife", "not in catalog"],
     }
     parts = split_by_group(raw, "all")
-    assert set(parts) == {"person", "tool_or_weapon_like"}
-    assert parts["tool_or_weapon_like"]["text_labels"] == ["knife"]
+    assert set(parts) == {"person", "weapon_like"}
+    assert parts["weapon_like"]["text_labels"] == ["knife"]
 
 
 def obj(label, box, score, source="dino"):
@@ -269,12 +269,13 @@ def test_every_catalog_label_has_a_vietnamese_name():
 def test_names_resolve_to_catalog_labels_or_outside():
     from app.naming import resolve
 
-    assert resolve("Áo khoác màu xanh") == ("label", "jacket")
+    assert resolve("Ba lô màu xanh") == ("label", "backpack")
     assert resolve("cái cuốc") == ("label", "hoe")
     assert resolve("xe hơi") == ("label", "car")
-    assert resolve("máy ảnh") == ("label", "camera")  # not the 'ảnh' outside term
+    assert resolve("cửa cuốn") == ("label", "rolling shutter")  # not the 'cửa' door
+    assert resolve("mũ bảo hiểm đỏ") == ("outside", "mũ bảo hiểm")
     assert resolve("thùng rác xanh") == ("outside", "thùng rác")
-    assert resolve("poster quảng cáo")[0] == "outside"
+    assert resolve("túi quần")[0] == "outside"  # no bag
     assert resolve("vật lạ") == (None, None)
 
 

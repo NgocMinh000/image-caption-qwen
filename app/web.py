@@ -19,18 +19,12 @@ from typing import Annotated
 from app.grounding_catalog import CATEGORY_COLORS, GROUP_LABELS
 from app.profiles import DEFAULT_PROFILE, PROFILES, resolve
 from app.results import all_objects
+from app.schema import GROUP_VI
 from app.storage import read, save
 from app.vision_registry import GROUNDING_MODELS, MODELS
 
 STATIC = Path(__file__).parent / "static"
-GROUP_TITLES = {
-    "person": "Người",
-    "vehicle": "Phương tiện",
-    "electronic_device": "Thiết bị điện tử",
-    "personal_asset": "Đồ vật cá nhân",
-    "tool_or_weapon_like": "Công cụ, vật giống vũ khí",
-    "document": "Giấy tờ",
-}
+GROUP_TITLES = {g: v[:1].upper() + v[1:] for g, v in GROUP_VI.items()}
 STAGES = [
     "queued",
     "normalize",

@@ -7,7 +7,7 @@ __pycache__/
 .env
 build/
 dist/
-models/
+models
 outputs/
 requirements-region-tokens.runtime.lock.txt
 graphify-out/

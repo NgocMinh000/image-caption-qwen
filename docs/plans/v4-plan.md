@@ -76,6 +76,12 @@ Lưu ý runtime: checkpoint 4B được lưu bằng Transformers 5.3 (`processor
 
 **Xong khi:** kiểm thử bao phủ được mọi enum, ánh xạ nhãn detector sang lớp v4, và `validate`.
 
+**Đã làm (08/12/2026):**
+- `app/schema.py`: enum cấp ảnh và từng nhóm, nhãn `*_vi`, `validate` và `validate_scene`. Trường `class` của một vật là loại của nhóm đó (`vehicle_type`, `device_type`…), nên model chỉ trả lời một lần; `validate` chép sang trường loại. Áo và quần được hỏi dạng phẳng (`upper_type`, `upper_color`) rồi lồng lại thành `upper {type, color}`.
+- `app/grounding_catalog.py`: 9 nhóm; nhãn detector vẫn mịn, mỗi nhãn ánh xạ về một lớp v4 (`LABEL_CLASS`). Họ khái niệm (`CONCEPT_FAMILIES`) giờ chính là lớp v4. `labels_for(group, image_type)` bỏ các dấu vết chỉ thấy ở ảnh gần khi ảnh là CCTV.
+- `app/naming.py`: từ đồng nghĩa và danh sách vật ngoài danh mục theo danh mục mới.
+- **Mốc v3:** đổi danh mục làm v3 khác đi, vì v3 gắn với danh mục cũ. Mốc v3 vì thế chạy từ commit `de8b483` (trước G1) trong một `git worktree`. Test riêng của v3 (`test_staged.py`, `test_naming_first.py`) đã bị xoá; code v3 còn lại đến G7.
+
 ## G2. Phát hiện và hình học
 
 1. Tạo `app/qwen_grounding.py`:

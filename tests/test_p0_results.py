@@ -23,16 +23,14 @@ def det(identifier, label, category, box, status, score=0.5, **extra):
 def test_split_keeps_only_checked_objects_and_lists_accepted_ids_per_group():
     merged = [
         det("a", "person", "person", [0, 0, 10, 10], "confirmed"),
-        det(
-            "b", "stun gun", "tool_or_weapon_like", [0, 0, 5, 5], "corrected", verified_label="hoe"
-        ),
-        det("c", "necklace", "personal_asset", [1, 1, 2, 2], "uncertain"),
-        det("d", "baseball bat", "tool_or_weapon_like", [0, 0, 5, 5], "rejected"),
+        det("b", "pistol", "weapon_like", [0, 0, 5, 5], "corrected", verified_label="hoe"),
+        det("c", "purse", "personal_item", [1, 1, 2, 2], "uncertain"),
+        det("d", "baseball bat", "weapon_like", [0, 0, 5, 5], "rejected"),
         det("e", "person", "person", [0, 0, 10, 10], "duplicate", duplicate_of="a"),
         det(
             "f",
-            "chisel",
-            "tool_or_weapon_like",
+            "crowbar",
+            "weapon_like",
             [3, 3, 4, 4],
             "not_captioned",
             not_captioned={"reason": "region_limit"},
@@ -44,11 +42,11 @@ def test_split_keeps_only_checked_objects_and_lists_accepted_ids_per_group():
     assert [o["accepted"] for o in objects] == [True, True, False, True]
     assert [o["id"] for o in candidates] == ["d", "e", "f"]
     assert all("category" not in o for o in candidates)
-    assert candidates[2]["detector_category"] == "tool_or_weapon_like"
-    assert groups["tool_or_weapon_like"] == ["b"]  # the chisel never reaches a group
+    assert candidates[2]["detector_category"] == "weapon_like"
+    assert groups["weapon_like"] == ["b"]  # the crowbar never reaches a group
     assert groups["person"] == ["a"] and groups["vehicle"] == ["g"]
-    assert groups["personal_asset"] == []  # uncertain is not a result
-    assert set(groups) == set(results.GROUPS) and len(groups) == 6
+    assert groups["personal_item"] == []  # uncertain is not a result
+    assert set(groups) == set(results.GROUPS) and len(groups) == 9
     assert objects[3]["label"] == "bicycle" and objects[3]["detector_phrase"] == "bicycle bicycle"
     assert merged[6]["label"] == "bicycle bicycle"  # input untouched
 
@@ -57,13 +55,13 @@ def test_all_objects_restores_every_box_with_its_detector_group():
     objects, candidates, groups = results.split(
         [
             det("a", "person", "person", [0, 0, 1, 1], "confirmed"),
-            det("b", "crowbar", "tool_or_weapon_like", [0, 0, 1, 1], "not_captioned"),
+            det("b", "crowbar", "weapon_like", [0, 0, 1, 1], "not_captioned"),
         ]
     )
     every = results.all_objects({"objects": objects, "candidates": candidates})
     assert [(o["id"], o["category"]) for o in every] == [
         ("a", "person"),
-        ("b", "tool_or_weapon_like"),
+        ("b", "weapon_like"),
     ]
 
 
@@ -92,7 +90,7 @@ KEY_IMAGE = {
             "attributes_vi": [["nâu"], ["hoodie", "áo có mũ"]],
             "contradicts_vi": ["xanh đậm"],
         },
-        {"id": "g2", "label": "pants", "bbox": [200, 200, 260, 260]},
+        {"id": "g2", "label": "handbag", "bbox": [200, 200, 260, 260]},
         {"id": "g3", "label": "backpack", "bbox": [20, 40, 80, 120]},
         {"id": "g4", "label": "person", "bbox": [500, 0, 520, 30], "crowd": True},
         {"id": "g5", "label": "car", "bbox": [700, 100, 900, 200]},
@@ -125,18 +123,18 @@ def result_for_key():
         ),
         det(
             "p3",
-            "skirt",
-            "personal_asset",
+            "purse",
+            "personal_item",
             [200, 200, 260, 260],
             "confirmed",
             0.8,
-            name_vi="chân váy",
+            name_vi="ví cầm tay",
             description_vi="Quần short màu kem.",
         ),
         det(
             "p4",
             "backpack",
-            "personal_asset",
+            "personal_item",
             [20, 40, 80, 120],
             "confirmed",
             0.7,
@@ -146,7 +144,7 @@ def result_for_key():
         det(
             "p6",
             "shopping bag",
-            "personal_asset",
+            "personal_item",
             [1000, 0, 1050, 50],
             "confirmed",
             0.4,
@@ -176,7 +174,7 @@ def test_score_image_separates_right_wrong_duplicate_and_spurious_objects():
     assert outcomes == {
         "p1": "correct",
         "p2": "duplicate",
-        "p3": "correct",  # shorts (pants) named skirt: same family, wrong label
+        "p3": "correct",  # a handbag named purse: same family, wrong label
         "p4": "correct",
         "p5": "ignored",  # a crowd box
         "p6": "spurious",
@@ -185,7 +183,7 @@ def test_score_image_separates_right_wrong_duplicate_and_spurious_objects():
     assert p1["description"]["attributes"] == [True, True]
     assert p1["description"]["contradictions"] == ["xanh đậm"]
     p3 = next(o for o in row["objects"] if o["id"] == "p3")
-    assert p3["right_group"] is True and p3["truth_label"] == "pants"
+    assert p3["right_group"] is True and p3["truth_label"] == "handbag"
     assert p3["exact_label"] is False
     assert row["missed"] == [
         {"id": "g5", "label": "car", "category": "vehicle", "box_reached_as": "not_captioned"},
@@ -238,7 +236,7 @@ def test_draft_entry_is_unreviewed_and_built_from_kept_objects_only():
     entry = field.draft(result_for_key(), "run.json", "x.jpg")
     assert entry["reviewed"] is False
     assert len(entry["objects"]) == 6  # accepted ones; the unchecked car is left out
-    assert entry["objects"][2]["label"] == "skirt"  # the model's claim, to be fixed by hand
+    assert entry["objects"][2]["label"] == "purse"  # the model's claim, to be fixed by hand
 
 
 def test_score_field_cli_drafts_refuses_unreviewed_and_scores_reviewed(
