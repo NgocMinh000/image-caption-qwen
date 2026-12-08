@@ -256,7 +256,7 @@ Kết quả lưu ở dạng cũ (mọi box trong `objects`) cũng chấm đượ
 .venv-region-tokens/bin/python -m pytest -q
 ```
 
-Assets processor/tokenizer trong `assets/region-token-processor/` lấy từ checkpoint Qwen3.5-2B trước đây và chỉ phục vụ kiểm thử với tiny model ngẫu nhiên. Checkpoint 4B dùng định dạng tokenizer/processor của Transformers mới hơn; khi G0 xác nhận runtime đang ghim nạp được 4B thì thay assets theo bản 4B. Nghiệm thu GPU với weights thật, chất lượng nhận dạng và latency/VRAM cần chạy trên server.
+Assets processor/tokenizer trong `assets/region-token-processor/` lấy từ checkpoint Qwen3.5-4B đang ghim và chỉ phục vụ kiểm thử với tiny model ngẫu nhiên. Nghiệm thu GPU với weights thật, chất lượng nhận dạng và latency/VRAM cần chạy trên server.
 
 Kiểm chứng ngày 08/12/2026: 132 kiểm thử qua, lint qua. Bộ kiểm thử bao gồm:
 - pipeline ảnh với model thay thế, hậu xử lý OWLv2 thật, chọn vùng, cảnh đông người, ảnh lớn và ảnh 16-bit;

@@ -315,20 +315,32 @@ class QwenBackend:
         }
 
     def write(self, content, system, max_new_tokens, answer_prefix="", template=None, config=None):
-        """Greedy short answer. `template` (constrained.SlotTemplate slots) forces a format.
+        """Greedy short answer. `template` forces a format:
+
+        {"slots": [...]}            constrained.SlotTemplate, "Name: value" lines;
+        {"next_field": callable}    constrained.EnumTemplate, a JSON object of enum
+                                    values; the answer then has "fields",
+                                    {field: {"value", "p"}}.
 
         Returns {"text": answer_prefix + generated text, "tokens", "stop", ...}.
         """
         import torch
         from transformers import LogitsProcessorList, StoppingCriteriaList
 
-        from app.constrained import SlotTemplate
+        from app.constrained import EnumTemplate, SlotTemplate
 
         config = config or {}
         inputs = self.move(self.prepare_turn(content, system, answer_prefix))
         length = int(inputs["input_ids"].shape[1])
         processors = LogitsProcessorList()
-        if template:
+        enum = None
+        if template and "next_field" in template:
+            enum = EnumTemplate(
+                self.processor.tokenizer, length, template["next_field"], self.stop_ids()
+            )
+            processors.append(enum)
+            max_new_tokens = max(max_new_tokens, enum.budget)
+        elif template:
             slots = SlotTemplate(
                 self.processor.tokenizer,
                 length,
@@ -345,24 +357,30 @@ class QwenBackend:
         self.model.model.rope_deltas = None
         started = time.perf_counter()
         with torch.inference_mode():
-            sequences = self.model.generate(
+            output = self.model.generate(
                 **inputs,
                 do_sample=False,
                 max_new_tokens=max_new_tokens,
                 use_cache=True,
                 logits_processor=processors,
                 stopping_criteria=StoppingCriteriaList([stopping]),
+                output_scores=enum is not None,
+                return_dict_in_generate=True,
             )
-        output_ids = sequences[0, length:].detach().cpu()
+        output_ids = output.sequences[0, length:].detach().cpu()
         ended = bool(output_ids.numel()) and int(output_ids[-1]) in self.stop_ids()
         text = self.processor.tokenizer.decode(output_ids, skip_special_tokens=True)
-        return {
+        answer = {
             "text": (answer_prefix + text).strip(),
             "tokens": int(output_ids.numel()),
             "stop": "end_of_turn" if ended else stopping.reason or "max_new_tokens",
             "prompt_tokens": length,
             "ms": (time.perf_counter() - started) * 1000,
         }
+        if enum is not None:
+            steps = [step[0].detach().cpu() for step in output.scores]
+            answer["fields"] = enum.read(output_ids.tolist(), steps)
+        return answer
 
     def stop_ids(self):
         eos = self.model.generation_config.eos_token_id

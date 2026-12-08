@@ -135,3 +135,39 @@ def tiny_model(real_tokens=False):
         config.vision_end_token_id = 248054
         config.text_config.vocab_size = 248320
     return Qwen3_5ForConditionalGeneration(config).eval().requires_grad_(False)
+
+
+class EnumBackend:
+    """Answers v4's constrained questions from a script, like a model would.
+
+    `answers(prompt, field, values)` returns the value to pick (or None: the first of
+    `values` that is "unknown", else the first value); free writes return
+    `texts[key]` for the first key found in the prompt. Every call is kept in
+    `calls` as (kind, prompt, details).
+    """
+
+    def __init__(self, answers=None, texts=None, p=0.9):
+        self.answers, self.texts, self.p = answers or (lambda *a: None), dict(texts or {}), p
+        self.calls = []
+        self.manifest = {"checkpoint": {"repo_id": "fixture"}, "dtype": "float16"}
+
+    def write(self, content, system, max_new_tokens, answer_prefix="", template=None, config=None):
+        import json
+
+        prompt = content[-1]
+        if template and "next_field" in template:
+            chosen, fields = {}, {}
+            while (field := template["next_field"](dict(chosen))) is not None:
+                name, values = field
+                value = self.answers(prompt, name, values)
+                if value not in values:
+                    value = "unknown" if "unknown" in values else values[0]
+                chosen[name] = value
+                fields[name] = {"value": value, "p": self.p}
+            self.calls.append(("enum", prompt, chosen))
+            text = json.dumps(chosen)
+            return {"text": text, "tokens": 9, "stop": "end_of_turn", "fields": fields, "ms": 1}
+        key = next((k for k in self.texts if k in prompt), None)
+        text = answer_prefix + (self.texts.get(key, "") if key else "")
+        self.calls.append(("write", prompt, None))
+        return {"text": text, "tokens": 5, "stop": "end_of_turn", "ms": 1}
