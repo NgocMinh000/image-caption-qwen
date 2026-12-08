@@ -321,3 +321,42 @@ def test_v4_reuses_an_archived_detection(tmp_path):
     )
     assert second["detection_forwards"] == 0
     assert [o["class"] for o in second["objects"]] == [o["class"] for o in first["objects"]]
+
+
+def test_web_lab_runs_a_v4_job_and_summarises_its_flags(tmp_path):
+    import io
+
+    from fastapi.testclient import TestClient
+
+    from app.engine import Engine
+    from app.web import create_app
+    from tests.tests_support import wait
+
+    engine = Engine(
+        tmp_path / "models",
+        detector_factory=SceneDetector,
+        caption_loader=lambda path: street_backend(),
+    )
+    client = TestClient(create_app(engine, tmp_path / "web"))
+    config = client.get("/api/config").json()
+    assert config["profile_stages"]["v4"][3:6] == ["gate", "detect", "ground"]
+    assert config["classes"]["gun_like"]["group"] == "weapon_like"
+    assert "image_type" in config["scene_fields"]
+    data = io.BytesIO()
+    Image.new("RGB", (640, 400), "gray").save(data, "PNG")
+    job = client.post(
+        "/api/jobs",
+        files={"image": ("street.png", data.getvalue(), "image/png")},
+        data={"profiles": "v4"},
+    ).json()["jobs"][0]
+    body = wait(client, job["id"])
+    assert body["status"] == "ok", body.get("message")
+    stages = [e["stage"] for e in body["events"]]
+    assert stages[-6:] == ["detect", "ground", "select", "verify", "write", "done"]
+    summary = next(j for j in client.get("/api/jobs").json()["jobs"] if j["id"] == job["id"])
+    assert summary["needs_review"] == 1 and summary["needs_ocr"] == 1
+    assert summary["statuses"]["confirmed"] == 4 and summary["statuses"]["rejected"] == 1
+    crop = body["response"]["result"]["text_regions"][0]["attributes"]["crop"]
+    attempt = body["response"]["result"]["archive"]["attempt_id"]
+    image = client.get(f"/api/jobs/{job['id']}/file", params={"path": f"caption/{attempt}/{crop}"})
+    assert image.status_code == 200

@@ -161,6 +161,12 @@ Lưu ý runtime: checkpoint 4B được lưu bằng Transformers 5.3 (`processor
 
 **Xong khi:** có bảng điểm v4 trên field-20, đặt cạnh mốc v3 đo ở G0.
 
+**Đã làm (08/12/2026):**
+- Bố cục `v4` (`app/v4.py`): `scene`, `objects`, `text_regions`, `traces`, `candidates` (rejected, duplicate, not_checked), `caption`, `caption_check`, `timing`, cùng `gate`, `grounding`, `usage`, `runtime`. Không còn `relations`.
+- Web: bước chạy riêng cho v4; bảng cấp ảnh (giá trị `unknown` hiện mờ, độ tin khi rê chuột); bộ lọc `needs_review` và `needs_ocr`; ngăn chi tiết có thuộc tính, vùng 3×3, `parent_id`, lớp và ứng viên; crop Qwen nhận được, gồm cả crop vùng chữ.
+- Bộ chấm `evaluation/field_v4.py` cho đáp án phiên bản 2 (định dạng ở đầu file). `scripts/score_field.py` tự chọn bộ chấm theo `version`: `draft` từ kết quả v4 tạo đáp án phiên bản 2, `draw` vẽ cả ba danh sách. Kết quả v3 chấm được phần phát hiện (nhãn ánh xạ về lớp v4), nên đặt được cạnh v4 trong cùng bảng.
+- **Còn lại G6.4 (cần bạn):** chạy v4 trên field-20, `draft`, `draw`, rồi sửa đáp án.
+
 ## G7. Dọn code cũ
 
 v1, v2 đã được xoá trước (08/12/2026). Còn lại:

@@ -19,7 +19,7 @@ from typing import Annotated
 from app.grounding_catalog import CATEGORY_COLORS, GROUP_LABELS
 from app.profiles import DEFAULT_PROFILE, PROFILES, resolve
 from app.results import all_objects
-from app.schema import GROUP_VI
+from app.schema import CLASS_GROUP, CLASS_VI, FIELD_VI, GROUP_VI, SCENE_FIELDS
 from app.storage import read, save
 from app.vision_registry import GROUNDING_MODELS, MODELS
 
@@ -38,12 +38,24 @@ STAGES = [
     "check",
     "done",
 ]
+V4_STAGES = [
+    "queued",
+    "normalize",
+    "load_caption",
+    "gate",
+    "detect",
+    "ground",
+    "select",
+    "verify",
+    "write",
+    "done",
+]
 
 
 def stages_of(profile):
-    """The stages a profile's jobs go through, in order (every profile is staged)."""
-    PROFILES[profile]  # unknown profile -> KeyError
-    return list(STAGES)
+    """The stages a profile's jobs go through, in order."""
+    visual = PROFILES[profile]["caption"]["visual"]  # unknown profile -> KeyError
+    return list(V4_STAGES if visual == "v4" else STAGES)
 
 
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
@@ -183,6 +195,10 @@ class Jobs:
         if job["status"] == "ok" and response.exists():
             result = read(response).get("result", {})
             out["caption"] = result.get("caption")
+            if result.get("result_layout") == "v4":
+                kept = [o for k in ("objects", "text_regions", "traces") for o in result.get(k, [])]
+                out["needs_review"] = sum(bool(o.get("needs_review")) for o in kept)
+                out["needs_ocr"] = sum(bool(o.get("attributes", {}).get("needs_ocr")) for o in kept)
             statuses = {}
             for obj in all_objects(result):
                 statuses[obj.get("status")] = statuses.get(obj.get("status"), 0) + 1
@@ -226,8 +242,11 @@ def create_app(engine, root):
                 g: {"title": GROUP_TITLES[g], "color": CATEGORY_COLORS[g], "labels": len(labels)}
                 for g, labels in GROUP_LABELS.items()
             },
+            "classes": {c: {"group": g, "title": CLASS_VI[c]} for c, g in CLASS_GROUP.items()},
+            "fields": FIELD_VI,
+            "scene_fields": list(SCENE_FIELDS),
             "detectors": {name: MODELS[name]["title"] for name in GROUNDING_MODELS},
-            "stages": STAGES,
+            "stages": list(dict.fromkeys(STAGES + V4_STAGES)),
             "profile_stages": {name: stages_of(name) for name in PROFILES},
             "max_upload_bytes": limits.max_upload_bytes,
         }

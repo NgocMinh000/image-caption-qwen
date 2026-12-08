@@ -41,13 +41,17 @@ const STATUS = {
   rejected: "Loại",
   duplicate: "Trùng",
   not_captioned: "Không đưa vào",
+  not_checked: "Không kiểm",
 };
+const HIDDEN = new Set(["not_captioned", "not_checked"]);
 const STAGE = {
   queued: "Chờ",
   normalize: "Chuẩn hoá",
   detect: "Detection",
   select: "Chọn vùng",
   load_caption: "Nạp Qwen",
+  gate: "Cổng ảnh",
+  ground: "Qwen grounding",
   verify: "Kiểm chứng vùng",
   describe: "Mô tả vùng",
   relate: "Tương tác",
@@ -57,16 +61,19 @@ const STAGE = {
 };
 const STAGE_COLOR = {
   queued: "#cfccc3", normalize: "#94a3b8", detect: "#0d6b5e", select: "#64748b",
-  load_caption: "#a8a29e",
+  load_caption: "#a8a29e", gate: "#be185d", ground: "#ca8a04",
   verify: "#2563eb", describe: "#b45309", relate: "#7c3aed", write: "#0e7490", check: "#15803d",
 };
 const PROFILE_DESC = {
   v3: "Kiểm chứng từng vùng bằng chấm điểm đáp án, mô tả từng vùng, tương tác theo cặp, caption viết sau cùng rồi soát lại.",
+  v4: "Cổng ảnh, detector + Qwen grounding, mỗi vật một JSON có ràng buộc (lớp và thuộc tính), caption viết từ JSON rồi soát bằng code.",
 };
 const FILTERS = {
   all: { label: "Tất cả", keep: () => true },
-  kept: { label: "Giữ", keep: (s) => s === "confirmed" || s === "corrected" },
-  review: { label: "Cần xem", keep: (s) => s === "uncertain" || s === "rejected" || s === "duplicate" },
+  kept: { label: "Giữ", keep: (o) => o.status === "confirmed" || o.status === "corrected" },
+  review: { label: "Cần xem", keep: (o) => o.status === "uncertain" || o.status === "rejected" || o.status === "duplicate" },
+  needs_review: { label: "needs_review", keep: (o) => !!o.needs_review, v4: true },
+  needs_ocr: { label: "needs_ocr", keep: (o) => !!o.attributes?.needs_ocr, v4: true },
 };
 const FINAL = new Set(["ok", "error", "cancelled"]);
 
@@ -355,8 +362,32 @@ function resultOf(detail) {
   return null;
 }
 
+const isV4 = (result) => result?.result_layout === "v4";
+const groupOfClass = (cls) => state.config.classes?.[cls]?.group;
+
+function attributesText(o) {
+  // "nam, người lớn; áo: áo khoác, đen; ..." from attributes_vi, unknown values left out.
+  const parts = [];
+  for (const [field, value] of Object.entries(o.attributes_vi || {})) {
+    if (value == null || value === "" || value === "không rõ") continue;
+    parts.push(`${state.config.fields?.[field] || field}: ${value}`);
+  }
+  return parts.join(" · ");
+}
+
 function objectsOf(detail) {
   const result = resultOf(detail);
+  if (isV4(result)) {
+    const kept = ["objects", "text_regions", "traces"].flatMap((key) => (result[key] || []).map((o) => ({
+      ...o, category: o.group, bbox_2d: o.bbox, name_vi: o.label_vi, description_vi: attributesText(o),
+      score: o.class_p,
+    })));
+    const others = (result.candidates || []).map((o) => ({
+      ...o, category: groupOfClass(o.class || o.detector_class), bbox_2d: o.bbox,
+      name_vi: state.config.classes?.[o.class || o.detector_class]?.title || o.label,
+    }));
+    return [...kept, ...others];
+  }
   // Checked objects, then unchecked detections with their detector group as category.
   if (result) return [...(result.objects || []), ...(result.candidates || []).map((o) => ({ ...o, category: o.detector_category ?? o.category }))];
   return (detail.detection?.objects || []).map((o) => ({ ...o, status: null }));
@@ -439,6 +470,7 @@ function renderResult() {
   if (!result && objects.length) {
     $("counts").append(h("span", { class: "note", text: `${objects.length} box từ detection, chưa kiểm chứng.` }));
   }
+  renderScene(result);
   renderGroupChips(objects);
   renderStatusFilter();
   renderObjects();
@@ -446,11 +478,24 @@ function renderResult() {
   renderTech(result);
 }
 
+function renderScene(result) {
+  const scene = isV4(result) ? result.scene : null;
+  $("scene-wrap").hidden = !scene;
+  if (!scene) return;
+  const confidence = result.gate?.confidence || {};
+  $("scene").replaceChildren(...state.config.scene_fields.filter((f) => scene[f] != null).map((f) =>
+    h("div", { class: scene[f] === "unknown" ? "is-unknown" : null },
+      h("dt", { text: state.config.fields?.[f] || f }),
+      h("dd", { title: confidence[f] != null ? `p = ${confidence[f].toFixed(2)}` : null, text: scene[`${f}_vi`] ?? scene[f] }))));
+}
+
 function renderGroupChips(objects) {
   // A finished result counts only accepted objects per group; detections count every box.
-  const groups = resultOf(state.detail)?.groups;
+  const result = resultOf(state.detail);
+  const groups = result?.groups;
   const counts = {};
-  if (groups) for (const [name, ids] of Object.entries(groups)) counts[name] = ids.length;
+  if (isV4(result)) for (const o of objects) { if (o.status === "confirmed") counts[o.category] = (counts[o.category] || 0) + 1; }
+  else if (groups) for (const [name, ids] of Object.entries(groups)) counts[name] = ids.length;
   else for (const o of objects) counts[o.category] = (counts[o.category] || 0) + 1;
   $("group-filter").replaceChildren(...Object.entries(state.config.groups).map(([name, g]) =>
     h("button", {
@@ -461,7 +506,9 @@ function renderGroupChips(objects) {
 }
 
 function renderStatusFilter() {
-  $("status-filter").replaceChildren(...Object.entries(FILTERS).map(([key, f]) => h("button", {
+  const v4 = isV4(resultOf(state.detail));
+  if (!v4 && FILTERS[state.filter].v4) state.filter = "all";
+  $("status-filter").replaceChildren(...Object.entries(FILTERS).filter(([, f]) => v4 || !f.v4).map(([key, f]) => h("button", {
     type: "button", "aria-pressed": state.filter === key ? "true" : "false", text: f.label,
     onclick: () => { state.filter = key; renderResult(); },
   })));
@@ -471,8 +518,8 @@ function visibleObjects() {
   const showHidden = $("show-hidden").checked;
   return objectsOf(state.detail).filter((o) =>
     state.groups.has(o.category)
-    && (o.status !== "not_captioned" || showHidden)
-    && (!o.status || o.status === "not_captioned" || FILTERS[state.filter].keep(o.status)));
+    && (!HIDDEN.has(o.status) || showHidden)
+    && (!o.status || HIDDEN.has(o.status) || FILTERS[state.filter].keep(o)));
 }
 
 function renderObjects() {
@@ -493,7 +540,7 @@ function renderObjects() {
         h("span", {},
           h("span", { class: "obj__name", text: o.name_vi || o.label }),
           o.description_vi ? h("span", { class: "obj__desc", style: { display: "block" }, text: o.description_vi }) : null,
-          h("span", { class: "obj__meta", style: { display: "block" }, text: `${o.id} · ${o.label} · ${g.title}` })),
+          h("span", { class: "obj__meta", style: { display: "block" }, text: [o.id, o.label, g.title, o.region_vi, o.source && o.source !== "detector" ? o.source : null, o.needs_review ? "needs_review" : null, o.attributes?.needs_ocr ? "needs_ocr" : null].filter(Boolean).join(" · ") })),
         h("span", { class: "obj__side" },
           o.status ? h("span", { class: "badge", style: { "--sc": statusColor(o.status) }, text: STATUS[o.status] || o.status }) : null,
           h("span", { class: "score", text: o.score != null ? o.score.toFixed(2) : "" }))));
@@ -552,7 +599,7 @@ function bindViewer() {
 
 function renderRelations(result) {
   const relations = result?.relations || [];
-  $("relations-wrap").hidden = !result;
+  $("relations-wrap").hidden = !result || isV4(result);
   if (!relations.length) {
     $("relations").replaceChildren(h("li", { class: "note", text: "Không có tương tác được ghi nhận." }));
     return;
@@ -573,7 +620,18 @@ function renderTech(result) {
   const usage = result?.usage || {};
   const timing = result?.timing || {};
   const blocks = result?.visual_blocks || {};
-  const items = [
+  const v4 = isV4(result);
+  const steps = v4 ? ["gate", "detect", "ground", "check", "caption"].map((k) => [`${STAGE[k === "check" ? "verify" : k === "caption" ? "write" : k]}`, fmtMs(timing[`${k}_ms`])]) : [];
+  const calls = v4 ? Object.entries(usage).map(([k, n]) => [`Lượt gọi ${k}`, fmtNum(n)]) : [];
+  const items = v4 ? [
+    ["Tổng", fmtMs(result?.total_ms)],
+    ...steps,
+    ...calls,
+    ["Box detector", fmtNum(result.detection_summary?.detector_objects)],
+    ["Box Qwen", fmtNum(result.detection_summary?.qwen_objects)],
+    ["Vùng kiểm chứng", fmtNum(result.detection_summary?.selected)],
+    ["Dtype", result.runtime?.dtype || "–"],
+  ] : [
     ["Tổng", fmtMs(result?.total_ms)],
     ["Detection", fmtMs(d.detection?.latency_ms)],
     ["Forward detector", fmtNum(d.detection?.forwards)],
@@ -605,6 +663,7 @@ function renderTech(result) {
   $("tech-links").replaceChildren(...links.map(([label, href]) => h("a", { class: "link", href, target: "_blank", rel: "noopener", text: label })));
   const check = result?.caption_check;
   const repairs = [
+    ...(check?.problems || []).map(([kind, phrase]) => `soát caption: ${kind} “${phrase}”`),
     ...(result?.repairs || []),
     ...(check?.checks || []).map((c) => `soát caption: “${c.phrase}” P(có)=${c.p_yes.toFixed(2)}`),
     ...(check?.rewritten ? [`caption viết lại; bản nháp: ${check.draft}`] : []),
@@ -655,10 +714,17 @@ function openDrawer(id) {
     ["Bbox", h("code", { text: o.bbox_2d.map((v) => Math.round(v)).join(", ") })],
     o.description_vi ? ["Mô tả", o.description_vi] : null,
     o.verification?.open_name ? ["Tên tự gọi", o.verification.open_name.text] : null,
-    o.verification ? ["Kiểm chứng", [...o.verification.options].sort((a, b) => b.p - a.p).slice(0, 4).map((x) => `${x.text} ${x.p.toFixed(2)}`).join(" · ")] : null,
+    o.verification?.options ? ["Kiểm chứng", [...o.verification.options].sort((a, b) => b.p - a.p).slice(0, 4).map((x) => `${x.text} ${x.p.toFixed(2)}`).join(" · ")] : null,
     o.verification?.agreement != null ? ["Đồng thuận thứ tự", `${Math.round(o.verification.agreement * 100)}%`] : null,
     o.duplicate_of ? ["Trùng với", o.duplicate_of] : null,
     o.not_captioned ? ["Lý do bỏ", o.not_captioned.reason] : null,
+    o.region_vi ? ["Vùng 3×3", o.region_vi] : null,
+    o.parent_id ? ["Thuộc về", h("button", { type: "button", class: "ref", text: o.parent_id, onclick: () => openDrawer(o.parent_id) })] : null,
+    o.class_p != null ? ["Lớp", `${o.class} (p = ${o.class_p.toFixed(2)}; ứng viên: ${(o.verification?.candidates || []).join(", ")})`] : null,
+    o.needs_review ? ["needs_review", "có"] : null,
+    ...Object.entries(o.attributes_vi || {}).map(([field, value]) => [state.config.fields?.[field] || field, value ?? "–"]),
+    o.attributes?.needs_ocr != null ? ["needs_ocr", o.attributes.needs_ocr ? "có" : "không"] : null,
+    o.reason && !o.class_p ? ["Lý do", o.reason] : null,
   ].filter(Boolean);
   $("drawer-body").replaceChildren(
     h("div", { class: "pair" }, h("figure", {}, crop, h("figcaption", { text: "Vùng trên ảnh" })), seen),

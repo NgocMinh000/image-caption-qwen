@@ -56,7 +56,27 @@ def split(merged):
 
 def all_objects(result):
     """Every detection of a result (objects, then candidates), for tools that score all
-    boxes; candidates get their detector group back as `category`."""
+    boxes; candidates get their detector group back as `category`.
+
+    A v4 result (result_layout "v4") lists text regions and traces apart and gives
+    each box as `bbox`, its group as `group`; they come back as bbox_2d and category.
+    """
+    if result.get("result_layout") == "v4":
+        from app.schema import CLASS_GROUP
+
+        kept = [
+            {**o, "category": o["group"], "bbox_2d": o["bbox"]}
+            for key in ("objects", "text_regions", "traces")
+            for o in result.get(key, [])
+        ]
+        return kept + [
+            {
+                **o,
+                "category": CLASS_GROUP.get(o.get("class") or o.get("detector_class")),
+                "bbox_2d": o["bbox"],
+            }
+            for o in result.get("candidates", [])
+        ]
     return list(result.get("objects", [])) + [
         {**o, "category": o.get("detector_category")} for o in result.get("candidates", [])
     ]

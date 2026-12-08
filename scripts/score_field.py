@@ -1,5 +1,9 @@
 """Answer key for the field photos: draft it from a run, draw it for review, score runs.
 
+A key with "version": 2 is in the v4 schema (evaluation/field_v4.py) and is drafted
+from v4 results; version 1 is the earlier v3 key (evaluation/field.py). Drafting
+from v4 results into a new file makes a version 2 key.
+
   python scripts/score_field.py draft --results eval-runs/field-iter3-final \
       --key eval-data/field-20/answer-key.json
   python scripts/score_field.py draw --key eval-data/field-20/answer-key.json \
@@ -16,7 +20,7 @@ import json
 import sys
 from pathlib import Path
 
-from evaluation import field
+from evaluation import field, field_v4
 
 
 def load_result(path):
@@ -34,22 +38,28 @@ def results_in(folder):
     }
 
 
+def module_for(key):
+    return field_v4 if key.get("version") == 2 else field
+
+
 def cmd_draft(args):
     key_path = Path(args.key)
-    key = (
-        json.loads(key_path.read_text(encoding="utf-8"))
-        if key_path.exists()
-        else {"version": 1, "images": {}}
-    )
+    key = json.loads(key_path.read_text(encoding="utf-8")) if key_path.exists() else None
     added = []
     for name, path in results_in(args.results).items():
-        if name in key["images"]:
-            continue  # never overwrite an entry someone may have reviewed
         result = load_result(path)
         if result is None:
             continue
-        key["images"][name] = field.draft(result, str(path), f"{name}{args.suffix}")
+        version = 2 if result.get("result_layout") == "v4" else 1
+        if key is None:
+            key = {"version": version, "images": {}}
+        if key["version"] != version:
+            raise SystemExit(f"{name}: a version {version} result cannot go into this key")
+        if name in key["images"]:
+            continue  # never overwrite an entry someone may have reviewed
+        key["images"][name] = module_for(key).draft(result, str(path), f"{name}{args.suffix}")
         added.append(name)
+    key = key or {"version": 2, "images": {}}
     key_path.parent.mkdir(parents=True, exist_ok=True)
     key_path.write_text(json.dumps(key, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"added {len(added)} draft images: {', '.join(added) or '-'}")
@@ -58,7 +68,8 @@ def cmd_draft(args):
 def cmd_draw(args):
     from PIL import Image, ImageDraw, ImageOps
 
-    key = field.check_key(json.loads(Path(args.key).read_text(encoding="utf-8")))
+    raw = json.loads(Path(args.key).read_text(encoding="utf-8"))
+    key = module_for(raw).check_key(raw)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     for name, image in key["images"].items():
@@ -71,11 +82,14 @@ def cmd_draw(args):
         scale = min(1.0, args.width / picture.width)
         picture = picture.resize((round(picture.width * scale), round(picture.height * scale)))
         draw = ImageDraw.Draw(picture)
-        for obj in image["objects"]:
-            box = [v * scale for v in obj["bbox"]]
-            colour = "#888888" if obj.get("crowd") else "#ff3030"
-            draw.rectangle(box, outline=colour, width=3)
-            draw.text((box[0] + 3, box[1] + 2), f"{obj['id']} {obj['label']}", fill=colour)
+        colours = {"objects": "#ff3030", "text_regions": "#ffd600", "traces": "#ff9100"}
+        for list_name, colour in colours.items():
+            for obj in image.get(list_name, []):
+                box = [v * scale for v in obj["bbox"]]
+                shown = "#888888" if obj.get("crowd") else colour
+                draw.rectangle(box, outline=shown, width=3)
+                name_of = obj.get("label") or obj.get("class")
+                draw.text((box[0] + 3, box[1] + 2), f"{obj['id']} {name_of}", fill=shown)
         state = "reviewed" if image.get("reviewed") else "DRAFT"
         draw.text((6, 6), f"{name} [{state}]", fill="#ffff00")
         picture.save(out / f"{name}.jpg", quality=90)
@@ -83,7 +97,10 @@ def cmd_draw(args):
 
 
 def cmd_score(args):
-    key = field.check_key(json.loads(Path(args.key).read_text(encoding="utf-8")))
+    raw = json.loads(Path(args.key).read_text(encoding="utf-8"))
+    if raw.get("version") == 2:
+        return score_v4(args, field_v4.check_key(raw))
+    key = field.check_key(raw)
     results = results_in(args.results)
     rows, skipped = [], {}
     for name, image in key["images"].items():
@@ -123,6 +140,46 @@ def cmd_score(args):
         Path(args.out).write_text(
             json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8"
         )
+
+
+def score_v4(args, key):
+    results = results_in(args.results)
+    rows, skipped = [], {}
+    for name, image in key["images"].items():
+        if not image.get("reviewed") and not args.allow_draft:
+            skipped[name] = "not reviewed"
+            continue
+        if name not in results:
+            skipped[name] = "no result"
+            continue
+        result = load_result(results[name])
+        if result is None:
+            skipped[name] = "run failed"
+            continue
+        row = field_v4.score_image(result, image, args.threshold)
+        row["image"] = name
+        rows.append(row)
+        parts = []
+        for list_name, part in row["lists"].items():
+            correct = sum(p["outcome"] == "correct" for p in part["predictions"])
+            parts.append(f"{list_name} {correct}/{len(part['predictions'])}/{part['truths']}")
+        print(f"{name:<16} " + "  ".join(parts) + "  (correct/predicted/truths)")
+    report = {
+        "key": args.key,
+        "results": args.results,
+        "threshold": args.threshold,
+        "summary": field_v4.summarize(rows),
+        "skipped": skipped,
+        "images": rows,
+    }
+    print(json.dumps(report["summary"], ensure_ascii=False, indent=1))
+    if skipped:
+        print(f"skipped: {skipped}", file=sys.stderr)
+    if args.out:
+        Path(args.out).write_text(
+            json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
+    return report
 
 
 def main():

@@ -139,7 +139,7 @@ def run(backend, image, detect, directory, config, emit=None):
     geometry.annotate(objects, boxes, image.size, caption_config)
     tick = lap("select", tick)
 
-    emit("check", regions=len(objects))
+    emit("verify", regions=len(objects))
     for obj in objects:
         verdict = object_check.check_object(
             backend, views, obj, boxes[obj["id"]], scene, caption_config, log.record
@@ -192,7 +192,7 @@ def run(backend, image, detect, directory, config, emit=None):
             final.append(out)
     layout = split(final)
 
-    emit("caption")
+    emit("write")
     caption, report = caption_v4.write_and_check(
         backend,
         views.scene,

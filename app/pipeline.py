@@ -38,7 +38,7 @@ def run_image(
 
     on_event(stage, **details) reports progress: normalize, detect, select,
     load_caption, verify, describe, relate, write, check, and done (v3); normalize,
-    load_caption, gate, detect, ground, select, check, caption, and done (v4).
+    load_caption, gate, detect, ground, select, verify, write, and done (v4).
     """
     config = profile if isinstance(profile, dict) else resolve(profile, overrides)
 

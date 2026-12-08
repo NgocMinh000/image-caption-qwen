@@ -478,3 +478,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); height: 28px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* v4 scene table: unknown values are dimmed */
+.scene { display: grid; gap: 8px; }
+.scene .is-unknown dd { color: var(--muted, #8a877e); }
