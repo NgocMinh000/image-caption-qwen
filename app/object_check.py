@@ -17,6 +17,10 @@ pipe as guns): one is offered only when the detector's own label is that class, 
 through an alternative label, and a weapon-like verdict must then pass a yes/no
 question of its own. "no" rejects the object; "yes" below `weapon_min_p` leaves it
 uncertain.
+
+Traces (field-20: sacks, fallen objects and rain puddles confirmed as stains, a
+carton in a shop as an object on the road) pass the same kind of question, at
+`trace_min_p`. An object on the road is not offered on an indoor photo.
 """
 
 from app.geometry import class_of
@@ -141,44 +145,65 @@ def decide(cls, p, classes, min_p):
     return "confirmed", ""
 
 
-WEAPON_EXAMPLES = {
+EXAMPLES = {
     "blade_like": "dao, rựa, mã tấu, kiếm, kéo lớn",
     "stick_like": "gậy, côn, dùi cui, gậy bóng chày, thanh sắt hoặc ống tuýp rời cầm được",
     "gun_like": "súng ngắn, súng dài, súng đồ chơi trông như thật",
+    "fire": "ngọn lửa đang cháy",
+    "smoke": "khói đang bốc lên",
+    "burn_mark": "vết cháy xém, vết đen do lửa trên tường, sàn, đồ vật",
+    "broken_glass": "kính vỡ, mảnh kính vỡ, cửa kính nứt vỡ",
+    "damaged_door": "cửa bị phá, cạy, móp, bung bản lề",
+    "damaged_vehicle": "xe bị móp, vỡ kính, hư hỏng rõ ràng",
+    "overturned_vehicle": "xe bị lật, đổ nghiêng",
+    "object_on_road": "vật rơi vãi hoặc nằm chắn trên mặt đường",
+    "stain": "vết máu, vết dầu, vết chất lỏng loang trên bề mặt",
 }
+NOT_IT = {
+    "weapon_like": "vật khác (điện thoại, máy sấy, dụng cụ cắt tóc, đồ dùng, đồ chơi rõ "
+    "ràng), một phần của công trình, đồ đạc, xe hay cây cối",
+    "trace": "vật bình thường còn nguyên (bao, túi, thùng, hàng hóa, đồ đạc), vũng nước "
+    "mưa, bóng đổ, hoa văn, đất cát, ánh đèn, hay vật nằm đúng chỗ của nó",
+}
+CHECKED_GROUPS = {"weapon_like": "weapon_min_p", "trace": "trace_min_p"}
 YES, NO = "yes", "no"
 
 
-def weapon_question(cls):
+def confirm_question(cls):
+    group = CLASS_GROUP[cls]
     return "\n".join(
         [
             f"Vật trong khung đỏ có đúng là {CLASS_VI[cls]} không?",
-            f"Ví dụ: {WEAPON_EXAMPLES[cls]}.",
-            "Trả lời no nếu đó là vật khác (điện thoại, máy sấy, dụng cụ cắt tóc, đồ "
-            "dùng, đồ chơi rõ ràng), một phần của công trình, đồ đạc, xe hay cây cối, "
-            "hoặc nếu không nhìn rõ.",
+            f"Ví dụ: {EXAMPLES[cls]}.",
+            f"Trả lời no nếu đó là {NOT_IT[group]}, hoặc nếu không nhìn rõ.",
             'Trả lời bằng JSON {"answer": "yes"} hoặc {"answer": "no"}.',
         ]
     )
 
 
-def check_weapon(backend, pictures, obj, cls, min_p, record=None):
-    """(status, reason, p of the answer) for a weapon-like verdict."""
+def confirm(backend, pictures, obj, cls, min_p, record=None):
+    """(status, reason, p of the answer) for a weapon-like or trace verdict."""
+    group = CLASS_GROUP[cls]
     answer = backend.write(
-        [*pictures, weapon_question(cls)],
+        [*pictures, confirm_question(cls)],
         SYSTEM,
         16,
         template={"next_field": lambda chosen: None if chosen else ("answer", (YES, NO))},
     )
+    short = "weapon" if group == "weapon_like" else group
     if record:
-        record({"kind": "weapon_check", "id": obj["id"], "class": cls, **answer})
+        record({"kind": f"{short}_check", "id": obj["id"], "class": cls, **answer})
     field = (answer.get("fields") or {}).get("answer", {})
     value, p = field.get("value", NO), field.get("p", 0.0)
     if value != YES:
-        return "rejected", "weapon_not_confirmed", p
+        return "rejected", f"{short}_not_confirmed", p
     if p < min_p:
-        return "uncertain", "weapon_low", p
+        return "uncertain", f"{short}_low", p
     return "confirmed", "", p
+
+
+def in_scene(cls, scene):
+    return not (cls == "object_on_road" and scene.get("indoor_outdoor") == "indoor")
 
 
 def check_object(backend, views, obj, box, scene, config, record=None):
@@ -196,6 +221,21 @@ def check_object(backend, views, obj, box, scene, config, record=None):
         raise ValueError(f"{obj['id']}: label {obj['label']!r} has no v4 class")
     enabled = bool(obj.get("attributes_enabled"))
     crop, crop_box = views.crop([(box, RED)])
+    classes = [c for c in classes if in_scene(c, scene)]
+    if not classes:
+        return {
+            "class": BACKGROUND,
+            "status": "rejected",
+            "reason": "not_in_scene",
+            "class_p": 0.0,
+            "check_p": None,
+            "candidates": [],
+            "attributes": {},
+            "confidence": {},
+            "crop_box": crop_box,
+            "crop": crop,
+            "ms": 0,
+        }
     pictures = [
         "Ảnh toàn cảnh, vật cần xét nằm trong khung đỏ:",
         views.overview([(box, RED)]),
@@ -214,10 +254,15 @@ def check_object(backend, views, obj, box, scene, config, record=None):
     cls = fields.get("class", {}).get("value", OTHER)
     p = fields.get("class", {}).get("p", 0.0)
     status, reason = decide(cls, p, classes, config.get("class_min_p", 0.5))
-    weapon_p = None
-    if status != "rejected" and CLASS_GROUP.get(cls) == "weapon_like":
-        verdict, why, weapon_p = check_weapon(
-            backend, pictures, obj, cls, config.get("weapon_min_p", 0.8), record
+    check_p = None
+    if status != "rejected" and CLASS_GROUP.get(cls) in CHECKED_GROUPS:
+        verdict, why, check_p = confirm(
+            backend,
+            pictures,
+            obj,
+            cls,
+            config.get(CHECKED_GROUPS[CLASS_GROUP[cls]], 0.8),
+            record,
         )
         if verdict != "confirmed":
             status, reason = verdict, why
@@ -227,7 +272,7 @@ def check_object(backend, views, obj, box, scene, config, record=None):
         "status": status,
         "reason": reason,
         "class_p": round(p, 4),
-        "weapon_p": None if weapon_p is None else round(weapon_p, 4),
+        "check_p": None if check_p is None else round(check_p, 4),
         "candidates": classes,
         "attributes": attributes,
         "confidence": {k: round(v["p"], 4) for k, v in fields.items()},

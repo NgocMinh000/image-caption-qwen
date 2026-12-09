@@ -255,3 +255,9 @@ Sửa: lớp vũ khí chỉ đến từ nhãn detector của chính box, rồi q
 | fire (mọi trạng thái) | 9 | 0 |
 
 Còn lại: 7 vũ khí confirmed đều là vật dài thật (gậy bóng chày, xẻng, dùi cui, xà beng, thanh sắt). Dấu vết còn báo giả: "sack", "fallen object", "puddle" thành `stain`, thùng các-tông trong tiệm thành `object_on_road`. Cổng ảnh xếp cả 20 ảnh là `close_up`.
+
+### field-20, câu có/không cho dấu vết (09/12/2026, `field-v4c`)
+
+Mọi dấu vết qua một câu có/không (`trace_min_p` 0,8); `object_on_road` không hỏi trên ảnh trong nhà. Thời gian không đổi (49,6 s trung bình). Dấu vết confirmed 21 → 15, uncertain 0 → 3; thùng các-tông trong tiệm cắt tóc đã hết.
+
+Nhưng đọc crop của 11 dấu vết còn confirmed thì gần như tất cả sai: ghế chờ có người ngồi thành `object_on_road`, mặt đường và vỉa hè trống thành `stain`, lưỡi cuốc thành `object_on_road`, tấm gỗ thành `stain`. Model trả "yes" ở p 0,83–0,99, nên câu có/không với 4B nghiêng hẳn về "yes" cho dấu vết, và nâng ngưỡng không cứu được.

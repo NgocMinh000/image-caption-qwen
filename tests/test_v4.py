@@ -408,5 +408,29 @@ def test_a_weapon_verdict_must_pass_its_own_yes_no_question(answer, p, status, r
         status,
         reason,
     )
-    assert verdict["weapon_p"] == p
+    assert verdict["check_p"] == p
     assert "đúng là vật giống lưỡi sắc" in backend.calls[-1][1]
+
+
+def test_traces_pass_a_yes_no_question_and_no_road_objects_indoors():
+    from app.views import Views
+
+    def answers(prompt, field, values):
+        return {"class": "stain", "answer": "no"}.get(field)
+
+    backend = EnumBackend(answers)
+    config = resolve("v4")["caption"]
+    views = Views(Image.new("RGB", (200, 100), "gray"), config)
+    stain = {"id": "s", "label": "stain", "alternatives": [], "attributes_enabled": False}
+    verdict = object_check.check_object(
+        backend, views, stain, [50, 20, 120, 60], {"infrared": "no"}, config
+    )
+    assert (verdict["status"], verdict["reason"]) == ("rejected", "trace_not_confirmed")
+    assert "vũng nước mưa" in backend.calls[-1][1]
+
+    road = {"id": "r", "label": "debris on road", "alternatives": [], "attributes_enabled": False}
+    calls = len(backend.calls)
+    indoor = {"infrared": "no", "indoor_outdoor": "indoor"}
+    verdict = object_check.check_object(backend, views, road, [50, 20, 120, 60], indoor, config)
+    assert (verdict["status"], verdict["reason"]) == ("rejected", "not_in_scene")
+    assert len(backend.calls) == calls  # no question asked
