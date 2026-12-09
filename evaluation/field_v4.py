@@ -11,7 +11,7 @@ The key (version 2) mirrors the v4 output, by hand:
       "scene": {"image_type": "cctv", "indoor_outdoor": "outdoor", "infrared": "no"},
       "objects": [
         {"id": "g1", "class": "person", "bbox": [x1, y1, x2, y2],
-         "attributes": {"apparent_gender": "male", "upper": {"type": "jacket",
+         "attributes": {"pose": "standing", "upper": {"type": "jacket",
                         "color": "black"}, "mask": "no"}},
         {"id": "g2", "class": "person", "bbox": [...], "crowd": true}
       ],

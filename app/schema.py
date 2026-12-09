@@ -171,8 +171,6 @@ COLORS = (
 # Flat field names: the person's upper/lower clothes are upper_type and upper_color
 # when asked and nested into {"type", "color"} in the output (NESTED).
 PERSON_FIELDS = {
-    "apparent_gender": ("male", "female"),
-    "age_group": ("child", "adult", "elderly"),
     "upper_type": ("short_sleeve", "long_sleeve", "jacket", "raincoat", "uniform"),
     "upper_color": COLORS,
     "lower_type": ("long_pants", "shorts", "skirt"),
@@ -187,7 +185,7 @@ PLACEMENT = ("in_hand", "worn", "on_vehicle", "on_ground", "on_surface")
 GROUP_FIELDS = {
     "person": PERSON_FIELDS,
     "vehicle": {"color": COLORS, "has_rider": ("yes", "no")},
-    "device": {"color": COLORS, "screen": ("on", "off", "not_visible"), "placement": PLACEMENT},
+    "device": {"color": COLORS},  # the device's type and colour only (scope 09/12/2026)
     "personal_item": {"color": COLORS, "placement": PLACEMENT},
     "weapon_like": {"color": COLORS, "placement": PLACEMENT},
     "document": {"color": COLORS, "placement": PLACEMENT},
@@ -303,11 +301,6 @@ VALUE_VI = {
     "noisy": "nhiễu",
     "partly_occluded": "bị che một phần",
     # person
-    "male": "nam",
-    "female": "nữ",
-    "child": "trẻ em",
-    "adult": "người lớn",
-    "elderly": "người già",
     "short_sleeve": "áo ngắn tay",
     "long_sleeve": "áo dài tay",
     "jacket": "áo khoác",
@@ -365,8 +358,6 @@ FIELD_VI = {
     "weather": "thời tiết",
     "image_quality": "chất lượng ảnh",
     "scene_disturbed": "hiện trường bị xáo trộn",
-    "apparent_gender": "giới tính (bề ngoài)",
-    "age_group": "nhóm tuổi",
     "upper_type": "áo",
     "upper_color": "màu áo",
     "lower_type": "quần, váy",
@@ -378,7 +369,6 @@ FIELD_VI = {
     "pose": "tư thế",
     "color": "màu",
     "has_rider": "có người trên xe",
-    "screen": "màn hình",
     "placement": "vị trí",
     "legibility": "độ đọc được",
     "state": "trạng thái",

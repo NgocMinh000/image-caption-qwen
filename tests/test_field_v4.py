@@ -42,7 +42,7 @@ def test_a_draft_mirrors_the_run_and_is_a_valid_key(run):
     assert sorted(classes) == ["blade_like", "motorbike", "person"]
     person = next(o for o in entry["objects"] if o["class"] == "person")
     assert person["attributes"]["upper"] == {"type": "jacket", "color": "black"}
-    assert "apparent_gender" not in person["attributes"]  # unknown left out
+    assert "mask" not in person["attributes"]  # unknown left out
     assert entry["text_regions"][0] == {
         "id": "t1",
         "class": "license_plate",
@@ -76,7 +76,7 @@ def test_corrections_show_up_as_wrong_classes_attributes_and_misses(run):
     blade["class"] = "stick_like"  # the person says it was a stick
     person = next(o for o in entry["objects"] if o["class"] == "person")
     person["attributes"]["upper"]["color"] = "blue"
-    person["attributes"]["apparent_gender"] = "female"  # the model said unknown
+    person["attributes"]["mask"] = "yes"  # the model said unknown
     entry["objects"].append({"id": "g9", "class": "backpack", "bbox": [500, 100, 560, 180]})
     entry["scene"]["lighting"] = "dark"
     entry["caption_false_vi"] = ["xe máy"]
@@ -93,7 +93,7 @@ def test_corrections_show_up_as_wrong_classes_attributes_and_misses(run):
     }
     attributes = summary["attributes"]
     assert attributes["upper_color"]["accuracy"] == 0.0
-    assert attributes["apparent_gender"] == {
+    assert attributes["mask"] == {
         "n": 1,
         "answered": 0,
         "correct": 0,

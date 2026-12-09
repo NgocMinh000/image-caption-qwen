@@ -1,6 +1,6 @@
 # Scope v4: mô tả ảnh hiện trường CSHS
 
-Chốt ngày 08/12/2026. Tài liệu tham khảo: "Phạm vi khả thi image captioning CSHS với Qwen3.5-VL". Khi tài liệu đó khác với file này, làm theo file này.
+Chốt ngày 08/12/2026, sửa ngày 09/12/2026 (người: bỏ giới tính, nhóm tuổi; thiết bị: chỉ loại và màu). Tài liệu tham khảo: "Phạm vi khả thi image captioning CSHS với Qwen3.5-VL". Khi tài liệu đó khác với file này, làm theo file này.
 
 ## 1. Bài toán
 
@@ -83,13 +83,13 @@ Mọi enum đều có `unknown`. Trường đánh dấu *(code)* không bao gi�
 
 | Lớp | Thuộc tính lõi |
 |---|---|
-| Người (I) | `apparent_gender` (male / female); `age_group` (child / adult / elderly); `upper` {type: short_sleeve / long_sleeve / jacket / raincoat / uniform, color}; `lower` {type: long_pants / shorts / skirt, color}; `headwear` (helmet / cap_hat / none) + color; `mask` (yes / no); `face_visibility` (visible / partly_covered / fully_covered / back_turned); `pose` (standing / sitting / on_vehicle / lying / bending_kneeling) |
+| Người (I) | `upper` {type: short_sleeve / long_sleeve / jacket / raincoat / uniform, color}; `lower` {type: long_pants / shorts / skirt, color}; `headwear` (helmet / cap_hat / none) + color; `mask` (yes / no); `face_visibility` (visible / partly_covered / fully_covered / back_turned); `pose` (standing / sitting / on_vehicle / lying / bending_kneeling) |
 | Phương tiện (II.1) | `vehicle_type` (motorbike / bicycle / car / pickup / bus / truck / cart / boat / other); `color`; `has_rider` (yes / no). Số người trên xe hai bánh *(code, theo `parent_id`)* |
-| Thiết bị (II.2) | `device_type` (phone / laptop / tablet / camera); `color`; `screen` (on / off / not_visible) |
+| Thiết bị (II.2) | `device_type` (phone / laptop / tablet / camera); `color`. Chỉ hai trường này |
 | Đồ cá nhân (II.3) | `asset_type` (backpack / handbag / crossbody_bag / suitcase / plastic_bag / carton_box / sack); `color` |
 | Vật giống vũ khí (II.4) | `shape_group` (blade_like / stick_like / gun_like); `color`. Luôn có `needs_review` |
 | Giấy tờ (II.5) | `doc_form` (card / sheet / booklet / envelope); `color` |
-| Vị trí đồ vật (II) | `placement` (in_hand / worn / on_vehicle / on_ground / on_surface). Gợi ý từ code theo `parent_id`, model xác nhận |
+| Vị trí đồ vật (II, trừ thiết bị) | `placement` (in_hand / worn / on_vehicle / on_ground / on_surface). Gợi ý từ code theo `parent_id`, model xác nhận |
 | Dấu vết (V) | Lớp: fire / smoke / burn_mark / broken_glass / damaged_door / damaged_vehicle / overturned_vehicle / object_on_road / stain. Thuộc tính lõi: `color`, chỉ áp cho smoke và stain. Lớp chỉ dành cho ảnh gần bị tắt khi `image_type = cctv` |
 | Vùng chữ (VI) | `region_type` (license_plate / sign / place_info / clothing_text / product_label / document_text / screen_text); `legibility` (clear / blurry / partly_covered / fully_covered / too_small *(code)*); `needs_ocr` *(code)*; đường dẫn crop |
 | Cửa, cổng (III) | `entrance_type` (door / gate / window / shutter); `state` (open / closed) |
@@ -98,6 +98,8 @@ Bảng màu cố định: black, white, gray, red, orange, yellow, green, blue, 
 
 ## 5. Ngoài scope đợt này
 
+- Giới tính, nhóm tuổi của người: không hỏi, không ghi vào JSON, caption không được nói (bỏ ngày 09/12/2026).
+- Thiết bị: ngoài loại và màu thì không hỏi gì (màn hình bật/tắt, vị trí; bỏ ngày 09/12/2026).
 - Thuộc tính không thuộc bộ lõi: tóc, hình xăm, giày dép, hoạ tiết áo, áo có chữ hoặc logo, quần áo rách, mức che thân, hãng xe, hướng đầu xe, cửa xe hoặc cốp mở/đóng, tình trạng giấy tờ, chi tiết biển số. Các thuộc tính này được thêm sau khi đo.
 - Động từ tương tác, hành động, hướng di chuyển.
 - Đọc chữ.

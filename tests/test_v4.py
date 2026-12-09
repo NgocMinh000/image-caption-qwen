@@ -44,10 +44,12 @@ def test_the_template_asks_the_chosen_class_attributes_and_skips_colour_in_infra
 def test_the_question_lists_classes_fields_and_the_placement_hint():
     text = object_check.question(["phone"], {"infrared": "no"}, True, hint="in_hand")
     assert "- phone: điện thoại" in text and "- background:" in text
-    assert "screen" in text and "placement" in text and "in_hand (cầm trên tay)" in text
+    assert "color" in text and "screen" not in text  # a device: its type and colour only
+    text = object_check.question(["handbag"], {"infrared": "no"}, True, hint="in_hand")
+    assert "placement" in text and "in_hand (cầm trên tay)" in text
     assert "color" in text
     assert "color" not in object_check.question(["phone"], {"infrared": "yes"}, True)
-    assert "screen" not in object_check.question(["phone"], {"infrared": "no"}, False)
+    assert "color" not in object_check.question(["phone"], {"infrared": "no"}, False)
 
 
 @pytest.mark.parametrize(
@@ -434,3 +436,11 @@ def test_traces_pass_a_yes_no_question_and_no_road_objects_indoors():
     verdict = object_check.check_object(backend, views, road, [50, 20, 120, 60], indoor, config)
     assert (verdict["status"], verdict["reason"]) == ("rejected", "not_in_scene")
     assert len(backend.calls) == calls  # no question asked
+
+
+def test_gender_and_age_words_are_problems():
+    assert kinds("Một phụ nữ đi xe máy đỏ.") == ["gender_age"]
+    assert kinds("Một người nam đứng cạnh xe máy đỏ.") == ["gender_age"]
+    assert "gender_age" not in kinds("Một người đứng ở phía nam con phố.")
+    lines, _ = caption_v4.facts(SCENE, OBJECTS, TEXTS, TRACES)
+    assert not any("giới tính" in line or "tuổi" in line for line in lines)

@@ -12,6 +12,8 @@ check() needs no model call. A caption is wrong where it
   - gives any colour on an infrared image (infrared_colour),
   - counts more of something than the JSON has (count),
   - names a specific weapon ("dao", "súng", "dùi cui") instead of a shape (weapon_name),
+  - says a person's gender or age ("phụ nữ", "cô gái", "trẻ em"), which v4 does not
+    ask (gender_age),
   - quotes text read off the image (read_text; removed by regex as before).
 A wrong caption is rewritten once with the problems listed; what is still wrong is
 cut clause by clause (caption_text.drop_clauses), and an empty result falls back to
@@ -64,12 +66,7 @@ def garment(item, default):
 
 def person_line(obj, vehicles):
     a = obj["attributes"]
-    who = []
-    if known(a.get("apparent_gender")):
-        who.append({"male": "nam", "female": "nữ"}[a["apparent_gender"]])
-    if known(a.get("age_group")):
-        who.append(vi(a["age_group"]))
-    parts = [", ".join(who) if who else "không rõ giới tính, tuổi"]
+    parts = []
     clothes = [g for g in (garment(a.get("upper"), "áo"), garment(a.get("lower"), "quần")) if g]
     if clothes:
         parts.append("mặc " + ", ".join(clothes))
@@ -88,7 +85,7 @@ def person_line(obj, vehicles):
         if a["pose"] == "on_vehicle" and ridden:
             pose = "ngồi trên " + CLASS_VI[ridden["class"]]
         parts.append(pose)
-    return "; ".join(parts)
+    return "; ".join(parts) or "không rõ chi tiết"
 
 
 def thing_name(obj):
@@ -104,8 +101,6 @@ def thing_line(obj, people):
     extra = []
     if obj["group"] == "vehicle" and obj.get("rider_count"):
         extra.append(f"{number_vi(obj['rider_count'])} người trên xe")
-    if obj["group"] == "device" and a.get("screen") == "on":
-        extra.append("màn hình đang sáng")
     if obj["group"] == "entrance" and known(a.get("state")):
         extra.append("đang " + vi(a["state"]))
     placement = a.get("placement")
@@ -169,7 +164,10 @@ def prompt(lines, counts, scene):
     if scene.get("infrared") == "yes":
         rule += " Ảnh hồng ngoại: không nói màu sắc."
     return (
-        f"{body}\n\nViết 1 đến 3 câu tiếng Việt mô tả toàn cảnh. {rule} Vật giống vũ khí chỉ "
+        f"{body}\n\nViết 1 đến 3 câu tiếng Việt mô tả toàn cảnh. {rule} "
+        "Gọi người là 'một người', 'người thứ hai'…, "
+        "không nói giới tính hay tuổi (nam, nữ, đàn ông, phụ nữ, cô gái, trẻ em, người già). "
+        "Vật giống vũ khí chỉ "
         "gọi theo hình dạng như trong danh sách, không gọi là dao, súng hay dùi cui. Không đọc "
         "chữ, biển số hay tên trong ảnh; không đoán danh tính, ý định. Không bắt đầu bằng "
         '"Ảnh" hay "Trong ảnh". Chỉ trả caption.'
@@ -311,6 +309,7 @@ def problems_in(caption, context):
     else:
         found += colour_problems(clean, colours, context)
     found += count_problems(text, context)
+    found += [("gender_age", m.group(0)) for m in _GENDER_AGE.finditer(text)]
     seen, unique = set(), []
     for item in found:
         if item not in seen:
@@ -386,12 +385,29 @@ def context_of(scene, objects, text_regions, traces, counts):
     }
 
 
+# Gender and age words. Bare "anh", "chị", "cô", "ông", "bà" are left alone: they are
+# also pronouns and parts of other words.
+GENDER_AGE = (
+    "đàn ông", "đàn bà", "phụ nữ", "nam giới", "nữ giới", "người nam", "người nữ",
+    "cô gái", "chàng trai", "thiếu nữ", "thanh niên", "bé gái", "bé trai", "em bé",
+    "cậu bé", "cô bé", "trẻ em", "trẻ nhỏ", "đứa trẻ", "người già", "cụ già", "ông cụ",
+    "bà cụ", "người lớn tuổi", "người cao tuổi", "trung niên", "người lớn",
+    "anh ấy", "chị ấy", "cô ấy", "ông ấy", "bà ấy",
+)  # fmt: skip
+_GENDER_AGE = re.compile(
+    r"(?<!\w)(?:"
+    + "|".join(sorted(map(re.escape, GENDER_AGE), key=len, reverse=True))
+    + r"|(?<=người )(?:nam|nữ))(?!\w)",
+    re.I,
+)
+
 PROBLEM_VI = {
     "unsupported": "không có trong ảnh: {}",
     "colour": "sai màu: {}",
     "infrared_colour": "ảnh hồng ngoại không có màu, bỏ: {}",
     "count": "sai số lượng: {}",
     "weapon_name": "không gọi tên vũ khí cụ thể ({}), chỉ gọi theo hình dạng",
+    "gender_age": 'không nói giới tính hay tuổi ({}), chỉ gọi là "người"',
 }
 
 

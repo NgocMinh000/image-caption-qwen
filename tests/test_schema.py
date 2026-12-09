@@ -131,7 +131,6 @@ def test_infrared_nulls_every_colour_including_nested_clothes():
         {
             "class": "person",
             "attributes": {
-                "apparent_gender": "male",
                 "upper_type": "jacket",
                 "upper_color": "red",
                 "lower_color": "blue",

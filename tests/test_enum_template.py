@@ -39,7 +39,7 @@ def stops(tokenizer):
 
 
 PERSON = {
-    "apparent_gender": ("male", "female", "unknown"),
+    "pose": ("standing", "sitting", "on_vehicle", "unknown"),
     "upper_type": ("short_sleeve", "long_sleeve", "jacket", "raincoat", "uniform", "unknown"),
     "lower_type": ("long_pants", "shorts", "skirt", "unknown"),
 }
