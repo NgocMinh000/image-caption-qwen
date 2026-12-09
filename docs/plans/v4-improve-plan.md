@@ -316,3 +316,14 @@ H0 ─┬─ H1.1 → H1.2 → H1.3 → H1.4 → H1.5 ─┐
 - **Lỗi đã sửa sau run này:** box mang nhãn chữ trả lời `no_text` bị loại luôn, kể cả khi nó là một vật thật.
   Ví dụ: túi ni-lông bị detector gán nhãn "text on clothing" ở station-3.
   Giờ box đó được hỏi tiếp, chỉ với các lớp không phải chữ trong danh sách nhãn thay thế.
+
+### field-v4g: box chữ trả lời `no_text` vẫn được hỏi tiếp các lớp vật thể (09/12/2026)
+
+| Chỉ số | v4f | v4g |
+|---|---|---|
+| Vật thể (precision / recall) | 0.711 / 0.856 | 0.706 / 0.862 |
+| Vùng chữ (precision / recall) | 0.460 / 0.520 | 0.460 / 0.520 |
+
+- Túi ni-lông ở station-3 được tìm lại, đúng mục đích của bản sửa.
+- Một box khác cũng đi theo đường này nhưng thành box thừa.
+- Các chỉ số còn lại không đổi.
