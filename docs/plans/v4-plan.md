@@ -234,3 +234,24 @@ Có thể bắt đầu G6.3–G6.4 (bộ chấm và nháp đáp án) ngay sau G1
 
 Đây là số đo runtime, chưa phải số đo chất lượng: chất lượng cần đáp án field-20 (G6).
 
+
+### field-20, lượt đầu và sau khi siết vũ khí, dấu vết (09/12/2026, V100, FP16)
+
+Chưa có đáp án, nên đây là số đếm và đọc tay, chưa phải precision.
+
+Lượt đầu (`eval-runs/field-v4`) báo giả nhiều ở hai nhóm nhạy cảm:
+- box "phone" thành `blade_like` p 1,00, "hammer" và "metal pipe" thành `gun_like`;
+- Qwen grounding vẽ fire, smoke, burn_mark trên ảnh thường (tiệm cắt tóc, quán cà phê, lớp học), có khi cùng một box cho cả bốn lớp;
+- "bloodstain" từ detector giữ lại với box 14–17% ảnh.
+
+Sửa: lớp vũ khí chỉ đến từ nhãn detector của chính box, rồi qua một câu có/không riêng (`weapon_min_p` 0,8); Qwen grounding chỉ cho vùng chữ; bỏ nhãn "bloodstain"; vết bẩn, vết cháy, kính vỡ trên 10% ảnh bị bỏ (`too_large`).
+
+| | Lượt đầu | Sau khi sửa (`field-v4b`) |
+|---|---|---|
+| Thời gian trung bình / trung vị / chậm nhất | 61,8 / 64,4 / 100 s | 49,4 / 48,7 / 75,5 s |
+| Qwen grounding trung bình | 26,3 s | 15,9 s |
+| Vũ khí confirmed / uncertain | 23 / 3 | 7 / 13 |
+| Dấu vết confirmed / uncertain | 22 / 15 | 21 / 0 |
+| fire (mọi trạng thái) | 9 | 0 |
+
+Còn lại: 7 vũ khí confirmed đều là vật dài thật (gậy bóng chày, xẻng, dùi cui, xà beng, thanh sắt). Dấu vết còn báo giả: "sack", "fallen object", "puddle" thành `stain`, thùng các-tông trong tiệm thành `object_on_road`. Cổng ảnh xếp cả 20 ảnh là `close_up`.

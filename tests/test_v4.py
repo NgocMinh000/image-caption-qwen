@@ -16,13 +16,16 @@ def test_candidates_are_the_own_class_then_alternative_classes():
         "label": "machete",
         "alternatives": [
             {"label": "sword", "score": 0.4},  # same class
-            {"label": "baseball bat", "score": 0.3},
+            {"label": "baseball bat", "score": 0.3},  # weapon-like: own class only
+            {"label": "backpack", "score": 0.3},
             {"label": "person", "score": 0.9},  # never offered to a thing
             {"label": "lamp", "score": 0.5},  # outside the catalog
             {"label": "pistol", "score": 0.01},  # too weak
         ],
     }
-    assert object_check.candidate_classes(obj) == ["blade_like", "stick_like"]
+    assert object_check.candidate_classes(obj) == ["blade_like", "backpack"]
+    phone = {"label": "phone", "alternatives": [{"label": "knife", "score": 0.6}]}
+    assert object_check.candidate_classes(phone) == ["phone"]
     assert object_check.specials(["person"]) == ["not_real_person", "background", "other"]
 
 
@@ -285,8 +288,16 @@ def test_v4_run_writes_the_scene_json_and_a_checked_caption(tmp_path):
     assert statuses["person"] == "not_checked"  # the 12x30 px person is under min_side
     assert "dao" not in result["caption"] and result["caption_check"]["rewritten"]
     assert result["caption"] == "Một người áo khoác đen đi xe máy đỏ trên đường phố."
-    # the gate, Qwen grounding for text regions and traces, 5 objects, caption, rewrite
-    assert result["usage"] == {"gate": 1, "ground": 2, "object": 5, "caption": 1, "rewrite": 1}
+    # the gate, Qwen grounding for text regions, 5 objects, the blade's yes/no,
+    # caption, rewrite
+    assert result["usage"] == {
+        "gate": 1,
+        "ground": 1,
+        "object": 5,
+        "weapon_check": 1,
+        "caption": 1,
+        "rewrite": 1,
+    }
     archived = json.loads((tmp_path / "run" / "response.json").read_text(encoding="utf-8"))
     assert archived["status"] == "ok" and archived["result"]["profile"]["name"] == "v4"
     assert result["runtime"] == {"dtype": "float16"}
@@ -360,3 +371,42 @@ def test_web_lab_runs_a_v4_job_and_summarises_its_flags(tmp_path):
     attempt = body["response"]["result"]["archive"]["attempt_id"]
     image = client.get(f"/api/jobs/{job['id']}/file", params={"path": f"caption/{attempt}/{crop}"})
     assert image.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("answer", "p", "status", "reason"),
+    [
+        ("yes", 0.9, "confirmed", ""),
+        ("yes", 0.6, "uncertain", "weapon_low"),
+        ("no", 0.9, "rejected", "weapon_not_confirmed"),
+    ],
+)
+def test_a_weapon_verdict_must_pass_its_own_yes_no_question(answer, p, status, reason):
+    from app.views import Views
+
+    def answers(prompt, field, values):
+        return {"class": "blade_like", "answer": answer}.get(field)
+
+    backend = EnumBackend(answers)
+    original = backend.write
+
+    def write(content, *args, **kwargs):
+        out = original(content, *args, **kwargs)
+        if "answer" in (out.get("fields") or {}):
+            out["fields"]["answer"]["p"] = p
+        return out
+
+    backend.write = write
+    config = resolve("v4")["caption"]
+    views = Views(Image.new("RGB", (200, 100), "gray"), config)
+    obj = {"id": "k", "label": "knife", "alternatives": [], "attributes_enabled": False}
+    verdict = object_check.check_object(
+        backend, views, obj, [50, 20, 120, 60], {"infrared": "no"}, config
+    )
+    assert (verdict["class"], verdict["status"], verdict["reason"]) == (
+        "blade_like",
+        status,
+        reason,
+    )
+    assert verdict["weapon_p"] == p
+    assert "đúng là vật giống lưỡi sắc" in backend.calls[-1][1]

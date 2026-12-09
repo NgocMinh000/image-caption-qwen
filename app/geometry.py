@@ -217,20 +217,32 @@ def annotate(objects, boxes, size, config):
 
 # --- selection ----------------------------------------------------------------------
 SEPARATE = {"text_region": "max_text_regions", "trace": "max_traces"}
+# Traces that are marks on a surface: a box over `mark_max_area` of the image is a
+# wall, a shirt or a field, not one mark (field-20).
+SURFACE_MARKS = frozenset({"stain", "burn_mark", "broken_glass"})
 
 
 def select(objects, rules, size):
     """v3's selection on things and people; text regions and traces with own caps.
 
     Text regions keep boxes below the general minimum side (down to `text_min_side`):
-    a short plate is still recorded, as too_small. Returns (selected in input order,
-    skipped records).
+    a short plate is still recorded, as too_small. Stains, burn marks and broken glass
+    over `mark_max_area` of the image are skipped as too_large. Returns (selected in
+    input order, skipped records).
     """
     parts = {"main": [], **{group: [] for group in SEPARATE}}
+    kept, skipped = [], []
+    largest = rules.get("mark_max_area")
     for obj in objects:
         group = group_of(obj["label"])
+        if (
+            largest
+            and class_of(obj["label"]) in SURFACE_MARKS
+            and area_ratio(obj["bbox_2d"], size) > largest
+        ):
+            skipped.append({"id": obj["id"], "reason": "too_large"})
+            continue
         parts[group if group in SEPARATE else "main"].append(obj)
-    kept, skipped = [], []
     for key, items in parts.items():
         chosen, left = select_regions(
             items,

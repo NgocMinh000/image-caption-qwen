@@ -245,7 +245,6 @@ def test_cctv_detector_plan_leaves_out_close_up_traces():
         "shattered glass",
         "broken door",
         "stain",
-        "bloodstain",
         "puddle",
     }
 
@@ -259,3 +258,14 @@ def test_dtype_follows_the_hardware_unless_set():
     assert runtime_dtype((8, 6), "float16") == "float16"
     with pytest.raises(ValueError):
         runtime_dtype((8, 0), "float32")
+
+
+def test_large_surface_marks_are_skipped_but_fire_is_not():
+    objects = [
+        {"id": "s", "label": "stain", "bbox_2d": [0, 0, 500, 500], "score": 0.9},
+        {"id": "f", "label": "fire", "bbox_2d": [0, 0, 500, 500], "score": 0.9},
+        {"id": "m", "label": "stain", "bbox_2d": [600, 600, 700, 700], "score": 0.9},
+    ]
+    kept, skipped = geometry.select(objects, PROFILES["v4"]["selection"], (1000, 1000))
+    assert [o["id"] for o in kept] == ["f", "m"]
+    assert skipped == [{"id": "s", "reason": "too_large"}]

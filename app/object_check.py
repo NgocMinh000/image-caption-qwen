@@ -11,6 +11,12 @@ Status (scope 4.2):
   rejected   background, or a person that is not real;
   uncertain  "other", or the class's own probability below `class_min_p`;
   confirmed  a candidate class (the detector's or one of its alternatives').
+
+Weapon-like classes (field-20: a phone confirmed as a blade at p 1.00, a hammer and a
+pipe as guns): one is offered only when the detector's own label is that class, never
+through an alternative label, and a weapon-like verdict must then pass a yes/no
+question of its own. "no" rejects the object; "yes" below `weapon_min_p` leaves it
+uncertain.
 """
 
 from app.geometry import class_of
@@ -43,7 +49,8 @@ PLACEMENT_GROUPS = frozenset(g for g, fields in GROUP_FIELDS.items() if "placeme
 def candidate_classes(obj, max_classes=5, min_score=0.05):
     """The object's own class first, then its alternatives' classes, without repeats.
 
-    A person is offered only to a person box: a bag's crop often shows its wearer.
+    A person is offered only to a person box: a bag's crop often shows its wearer. A
+    weapon-like class is offered only as the box's own class.
     """
     own = class_of(obj["label"])
     classes = [own] if own else []
@@ -51,7 +58,12 @@ def candidate_classes(obj, max_classes=5, min_score=0.05):
         if (alt.get("score") or 0) < min_score:
             continue
         cls = class_of(alt["label"])
-        if cls and cls not in classes and (cls != "person" or own == "person"):
+        if (
+            cls
+            and cls not in classes
+            and (cls != "person" or own == "person")
+            and CLASS_GROUP[cls] != "weapon_like"
+        ):
             classes.append(cls)
         if len(classes) >= max_classes:
             break
@@ -129,6 +141,46 @@ def decide(cls, p, classes, min_p):
     return "confirmed", ""
 
 
+WEAPON_EXAMPLES = {
+    "blade_like": "dao, rựa, mã tấu, kiếm, kéo lớn",
+    "stick_like": "gậy, côn, dùi cui, gậy bóng chày, thanh sắt hoặc ống tuýp rời cầm được",
+    "gun_like": "súng ngắn, súng dài, súng đồ chơi trông như thật",
+}
+YES, NO = "yes", "no"
+
+
+def weapon_question(cls):
+    return "\n".join(
+        [
+            f"Vật trong khung đỏ có đúng là {CLASS_VI[cls]} không?",
+            f"Ví dụ: {WEAPON_EXAMPLES[cls]}.",
+            "Trả lời no nếu đó là vật khác (điện thoại, máy sấy, dụng cụ cắt tóc, đồ "
+            "dùng, đồ chơi rõ ràng), một phần của công trình, đồ đạc, xe hay cây cối, "
+            "hoặc nếu không nhìn rõ.",
+            'Trả lời bằng JSON {"answer": "yes"} hoặc {"answer": "no"}.',
+        ]
+    )
+
+
+def check_weapon(backend, pictures, obj, cls, min_p, record=None):
+    """(status, reason, p of the answer) for a weapon-like verdict."""
+    answer = backend.write(
+        [*pictures, weapon_question(cls)],
+        SYSTEM,
+        16,
+        template={"next_field": lambda chosen: None if chosen else ("answer", (YES, NO))},
+    )
+    if record:
+        record({"kind": "weapon_check", "id": obj["id"], "class": cls, **answer})
+    field = (answer.get("fields") or {}).get("answer", {})
+    value, p = field.get("value", NO), field.get("p", 0.0)
+    if value != YES:
+        return "rejected", "weapon_not_confirmed", p
+    if p < min_p:
+        return "uncertain", "weapon_low", p
+    return "confirmed", "", p
+
+
 def check_object(backend, views, obj, box, scene, config, record=None):
     """One object's verdict and raw attributes (validated later by schema.validate).
 
@@ -162,12 +214,20 @@ def check_object(backend, views, obj, box, scene, config, record=None):
     cls = fields.get("class", {}).get("value", OTHER)
     p = fields.get("class", {}).get("p", 0.0)
     status, reason = decide(cls, p, classes, config.get("class_min_p", 0.5))
+    weapon_p = None
+    if status != "rejected" and CLASS_GROUP.get(cls) == "weapon_like":
+        verdict, why, weapon_p = check_weapon(
+            backend, pictures, obj, cls, config.get("weapon_min_p", 0.8), record
+        )
+        if verdict != "confirmed":
+            status, reason = verdict, why
     attributes = {k: v["value"] for k, v in fields.items() if k != "class"}
     return {
         "class": cls,
         "status": status,
         "reason": reason,
         "class_p": round(p, 4),
+        "weapon_p": None if weapon_p is None else round(weapon_p, 4),
         "candidates": classes,
         "attributes": attributes,
         "confidence": {k: round(v["p"], 4) for k, v in fields.items()},

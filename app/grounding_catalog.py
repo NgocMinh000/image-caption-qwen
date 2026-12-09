@@ -116,7 +116,6 @@ CATALOG = {
         "debris on road": "object_on_road",
         "fallen object": "object_on_road",
         "stain": "stain",
-        "bloodstain": "stain",
         "puddle": "stain",
     },
     "text_region": {
@@ -268,7 +267,6 @@ LABEL_VI = {
     "debris on road": "mảnh vỡ trên đường",
     "fallen object": "vật rơi",
     "stain": "vết loang",
-    "bloodstain": "vết máu",
     "puddle": "vũng nước",
     # text_region
     "license plate": "biển số",

@@ -9,16 +9,19 @@ v4 (default; docs/plans/v4-plan.md, docs/plans/scope-v4.md)
   different families are merged (`object_merge_iou`), the losing labels becoming
   alternatives. Close-up-only traces are not asked on CCTV images.
   Qwen first answers the scene gate (one constrained JSON), then grounds the groups
-  in `qwen_grounding` (text regions and traces: the detectors find them poorly);
-  its boxes join detector boxes of their class or stand alone.
+  in `qwen_grounding` (text regions: the detectors find them poorly); its boxes
+  join detector boxes of their class or stand alone.
   Selection: at most 16 things plus people (their own cap is 20), 8 text regions and
   6 traces, at most 3 per label family; boxes under 20 px (text: 6 px) or 0.05% of
-  the image are left out; ranking weighs score by sqrt(relative area), people x2.
+  the image are left out, and so are stains, burn marks and broken glass over 10%
+  of it; ranking weighs score by sqrt(relative area), people x2.
   Geometry (app/geometry.py) gives region, area_ratio, parent_id, rider counts and
   whether a box is big enough for attributes. Each object then gets one
   constrained JSON (app/object_check.py): its class among the candidates plus
   background and other, then the class's attributes; the class probability decides
-  confirmed / uncertain / rejected. app/schema.py validates every object. The
+  confirmed / uncertain / rejected. A weapon-like class is offered only to a box
+  the detector named as one, and must then pass a yes/no question at
+  `weapon_min_p`. app/schema.py validates every object. The
   caption is written from the JSON and checked against it by code
   (app/caption_v4.py). Decoding is greedy and non-thinking, with Chinese/Japanese/
   Korean tokens blocked.
@@ -58,6 +61,7 @@ PROFILES = {
             "max_traces": 6,
             "min_side": 20,
             "text_min_side": 6,
+            "mark_max_area": 0.1,  # stains, burn marks, broken glass: larger is no mark
             "min_area": 0.0005,
             "rank_by_area": True,
             "contain_threshold": 0.8,
@@ -78,8 +82,9 @@ PROFILES = {
             "crop_max_tokens": 256,
             # G3 gate
             "gate_tokens": 160,
-            # G2 Qwen grounding: the groups detectors find poorly (v4-plan.md)
-            "qwen_grounding": ["text_region", "trace"],
+            # G2 Qwen grounding: text regions only. Asked for traces, Qwen drew fire,
+            # smoke and burn marks on ordinary photos (field-20, v4-plan.md).
+            "qwen_grounding": ["text_region"],
             "grounding_picture_tokens": 1024,
             "grounding_tokens": 512,
             "grounding_merge_iou": 0.5,
@@ -92,6 +97,7 @@ PROFILES = {
             "max_classes": 5,
             "alternatives_min_score": 0.05,
             "class_min_p": 0.5,
+            "weapon_min_p": 0.8,  # the yes/no check every weapon-like object must pass
             "object_tokens": 160,
             "duplicate_iou": 0.5,
             "duplicate_contain": 0.8,
@@ -111,8 +117,9 @@ OVERRIDES = {
     "seed": ("caption", None, 0, 2**31 - 1),
     "max_people": ("selection", None, 1, 64),
     "class_min_p": ("caption", None, 0.05, 0.95),
+    "weapon_min_p": ("caption", None, 0.05, 0.99),
 }
-FLOAT_OVERRIDES = {"class_min_p"}
+FLOAT_OVERRIDES = {"class_min_p", "weapon_min_p"}
 
 
 def resolve(name=DEFAULT_PROFILE, overrides=None):

@@ -149,7 +149,8 @@ def run(backend, image, detect, directory, config, emit=None):
         crop.save(directory / crop_path, quality=90)
         obj["detector_class"] = obj["class"]
         obj["verification"] = {
-            k: verdict[k] for k in ("candidates", "class_p", "reason", "confidence", "crop_box")
+            k: verdict[k]
+            for k in ("candidates", "class_p", "weapon_p", "reason", "confidence", "crop_box")
         }
         obj.update(status=verdict["status"], class_p=verdict["class_p"])
         if verdict["class"] in CLASS_GROUP:
