@@ -1,185 +1,153 @@
 <!doctype html>
-<html lang="vi" data-motion>
+<html lang="vi">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Caption lab · thử nghiệm caption ảnh 6 nhóm đối tượng</title>
-  <meta name="description" content="Chạy và so sánh profile caption ảnh: detection 6 nhóm, kiểm chứng bằng Qwen3.5, caption tiếng Việt.">
-  <meta name="theme-color" content="#f4f3ef">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='3' width='26' height='26' rx='7' fill='%230d6b5e'/%3E%3Crect x='9' y='10' width='9' height='8' rx='1.5' fill='none' stroke='white' stroke-width='2.4'/%3E%3Crect x='15' y='15' width='8' height='7' rx='1.5' fill='white'/%3E%3C/svg%3E">
+  <title>Caption lab</title>
+  <meta name="description" content="Tải ảnh lên, chạy caption v4 và xem caption, bbox, JSON kết quả.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='3' width='26' height='26' rx='7' fill='%230f766e'/%3E%3Crect x='9' y='10' width='9' height='8' rx='1.5' fill='none' stroke='white' stroke-width='2.4'/%3E%3Crect x='15' y='15' width='8' height='7' rx='1.5' fill='white'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-  <a class="skip" href="#main">Bỏ qua tới kết quả</a>
-  <header class="top">
-    <div class="brand">
+  <header class="topbar">
+    <a class="brand" href="#/" aria-label="Caption lab, về trang đầu">
       <span class="brand__mark" aria-hidden="true"></span>
       <span class="brand__name">Caption lab</span>
-      <span class="brand__sub">6 nhóm đối tượng · Qwen3.5</span>
+    </a>
+    <div class="pill" id="server" role="status" aria-live="polite">
+      <span class="pill__dot" data-state="idle"></span><span id="server-text">Đang kết nối…</span>
     </div>
-    <div class="top__status" id="status" role="status" aria-live="polite">
-      <span class="dot" data-state="idle"></span><span id="status-text">Đang kết nối…</span>
-    </div>
-    <a class="link top__docs" href="/api/docs" target="_blank" rel="noopener">API</a>
+    <a class="toplink" href="/api/docs" target="_blank" rel="noopener">API</a>
   </header>
 
-  <div class="layout">
-    <aside class="side" aria-label="Thiết lập lượt chạy">
-      <form id="run-form" class="panel" novalidate>
-        <section class="block">
-          <h2 class="block__title">Ảnh</h2>
-          <label class="drop" id="drop">
-            <input id="files" type="file" accept="image/jpeg,image/png,image/webp" multiple>
-            <svg class="drop__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <span class="drop__text"><strong>Kéo ảnh vào đây</strong> hoặc bấm để chọn</span>
-            <span class="drop__hint">JPEG, PNG, WebP · dán ảnh bằng Ctrl+V</span>
-          </label>
-          <ul class="thumbs" id="thumbs" aria-label="Ảnh đã chọn"></ul>
-        </section>
-
-        <section class="block">
-          <h2 class="block__title">Profile</h2>
-          <div class="profiles" id="profiles"></div>
-          <p class="note" id="compare-note">Chọn cả hai để so sánh trên cùng ảnh.</p>
-        </section>
-
-        <details class="block tune" id="tune">
-          <summary class="block__title tune__summary">Tinh chỉnh <span class="tune__badge" id="tune-badge" hidden>đã đổi</span></summary>
-          <div class="tune__body">
-            <div class="field">
-              <label for="t-detector">Detector theo chữ</label>
-              <select id="t-detector" data-key="detector"></select>
-            </div>
-            <div class="field">
-              <div class="field__row"><label for="t-threshold">DINO box</label><output id="o-threshold"></output></div>
-              <input type="range" id="t-threshold" min="0.05" max="0.95" step="0.01" data-key="threshold">
-            </div>
-            <div class="field">
-              <div class="field__row"><label for="t-text_threshold">DINO text</label><output id="o-text_threshold"></output></div>
-              <input type="range" id="t-text_threshold" min="0.05" max="0.95" step="0.01" data-key="text_threshold">
-            </div>
-            <div class="field">
-              <div class="field__row"><label for="t-owl_threshold">OWLv2</label><output id="o-owl_threshold"></output></div>
-              <input type="range" id="t-owl_threshold" min="0.01" max="0.95" step="0.01" data-key="owl_threshold">
-            </div>
-            <div class="field field--pair">
-              <div>
-                <label for="t-max_regions">Số vùng tối đa</label>
-                <input type="number" id="t-max_regions" min="1" max="31" data-key="max_regions">
-              </div>
-              <div>
-                <label for="t-seed">Seed</label>
-                <input type="number" id="t-seed" min="0" data-key="seed">
-              </div>
-            </div>
-            <p class="note">Áp cho mọi profile đã chọn. LLMDet cần tải trước: <code>scripts/download_models.py --only llmdet_tiny</code>.</p>
-            <button type="button" class="btn btn--ghost btn--sm" id="reset">Về mặc định profile</button>
-          </div>
-        </details>
-
-        <div class="run">
-          <button type="submit" class="btn btn--primary btn--block" id="run" disabled>Chọn ảnh để chạy</button>
-          <p class="note note--center"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> để chạy</p>
-          <p class="error" id="form-error" role="alert" hidden></p>
-        </div>
+  <div class="shell">
+    <aside class="sidebar" aria-label="Tải ảnh và lịch sử">
+      <form class="upload" id="upload" novalidate>
+        <label class="drop" id="drop">
+          <input id="files" type="file" accept="image/jpeg,image/png,image/webp" multiple>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="drop__title">Kéo ảnh vào đây hoặc bấm để chọn</span>
+          <span class="drop__hint">JPEG, PNG, WebP · dán bằng Ctrl+V</span>
+        </label>
+        <ul class="picked" id="picked" aria-label="Ảnh đã chọn"></ul>
+        <button class="btn btn--primary btn--block" id="run" type="submit" disabled>Chọn ảnh để chạy</button>
+        <p class="form-error" id="upload-error" role="alert" hidden></p>
       </form>
 
-      <section class="panel history" aria-labelledby="history-title">
+      <section class="history" aria-labelledby="history-title">
         <div class="history__head">
-          <h2 class="block__title" id="history-title">Lượt chạy</h2>
-          <span class="history__count" id="history-count"></span>
+          <h2 id="history-title">Lịch sử</h2>
+          <span class="muted" id="history-count"></span>
+        </div>
+        <div class="history__tools">
+          <input class="search" id="search" type="search" placeholder="Tìm theo tên ảnh hoặc caption" aria-label="Tìm trong lịch sử">
+          <div class="seg seg--sm" id="history-filter" role="group" aria-label="Lọc theo trạng thái">
+            <button type="button" data-filter="all" aria-pressed="true">Tất cả</button>
+            <button type="button" data-filter="ok" aria-pressed="false">Xong</button>
+            <button type="button" data-filter="active" aria-pressed="false">Đang chạy</button>
+            <button type="button" data-filter="error" aria-pressed="false">Lỗi</button>
+          </div>
         </div>
         <ul class="jobs" id="jobs"></ul>
+        <p class="muted empty-note" id="jobs-empty" hidden>Chưa có ảnh nào.</p>
       </section>
     </aside>
 
     <main class="main" id="main" tabindex="-1">
-      <section class="empty" id="empty">
-        <h1 class="empty__title">Chạy caption trên ảnh của bạn và đối chiếu từng vật</h1>
-        <ol class="steps">
-          <li><span>1</span>Thêm một hoặc nhiều ảnh ở cột trái.</li>
-          <li><span>2</span>Chọn profile (v4).</li>
-          <li><span>3</span>Bấm chạy, rồi rê chuột lên box hoặc danh sách để đối chiếu từng vật.</li>
-        </ol>
-        <div class="legend" id="legend-groups" aria-label="Các nhóm đối tượng"></div>
+      <section class="welcome" id="welcome">
+        <div class="welcome__art" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </div>
+        <h1>Tải ảnh lên để xem caption, bbox và JSON</h1>
+        <p class="muted">Mỗi ảnh chạy qua cổng ảnh, detector, kiểm chứng từng vật bằng Qwen rồi viết caption từ JSON. Kết quả được lưu lại trong lịch sử bên trái.</p>
+        <div class="legend" id="welcome-legend"></div>
       </section>
 
       <section class="job" id="job" hidden>
-        <div class="job__head">
-          <div>
-            <p class="eyebrow" id="job-meta"></p>
+        <header class="job__head">
+          <div class="job__titles">
             <h1 class="job__title" id="job-title"></h1>
+            <p class="muted" id="job-meta"></p>
           </div>
-          <div class="tabs" id="job-tabs" role="tablist" aria-label="Profile trong cùng lượt"></div>
-        </div>
+          <div class="job__actions">
+            <a class="btn btn--ghost btn--sm" id="open-source" target="_blank" rel="noopener">Ảnh gốc</a>
+            <button class="btn btn--ghost btn--sm" id="download-json" type="button">Tải JSON</button>
+            <button class="btn btn--ghost btn--sm btn--danger" id="delete-job" type="button">Xoá</button>
+          </div>
+        </header>
 
-        <ol class="stepper" id="stepper" aria-label="Tiến độ"></ol>
+        <div class="progress" id="progress" hidden>
+          <div class="progress__bar"><span id="progress-fill"></span></div>
+          <p class="progress__text" id="progress-text"></p>
+        </div>
         <div class="alert" id="job-error" role="alert" hidden></div>
 
-        <div class="stage">
-          <div class="viewer">
+        <div class="workspace">
+          <section class="viewer" aria-label="Ảnh">
             <div class="viewer__bar">
-              <div class="chips" id="group-filter" aria-label="Lọc theo nhóm"></div>
-              <div class="viewer__tools">
-                <label class="check"><input type="checkbox" id="show-labels" checked> Nhãn</label>
-                <label class="check"><input type="checkbox" id="show-hidden"> Vùng bị bỏ</label>
+              <div class="seg" id="view-mode" role="group" aria-label="Chế độ xem">
+                <button type="button" data-mode="output" aria-pressed="true">Kết quả + bbox</button>
+                <button type="button" data-mode="input" aria-pressed="false">Ảnh đầu vào</button>
+                <button type="button" data-mode="split" aria-pressed="false">Song song</button>
+              </div>
+              <div class="toggles">
+                <label class="switch"><input type="checkbox" id="opt-labels" checked><span>Nhãn</span></label>
+                <label class="switch"><input type="checkbox" id="opt-uncertain" checked><span>Chưa chắc</span></label>
+                <label class="switch"><input type="checkbox" id="opt-rejected"><span>Bị loại</span></label>
               </div>
             </div>
-            <div class="canvas" id="canvas">
-              <img id="photo" alt="Ảnh đã chuẩn hoá của lượt chạy">
-              <div class="boxes" id="boxes"></div>
+            <div class="stage" id="stage">
+              <figure class="frame" id="frame-input" hidden>
+                <img id="img-input" alt="Ảnh đầu vào">
+                <figcaption>Đầu vào</figcaption>
+              </figure>
+              <figure class="frame" id="frame-output">
+                <img id="img-output" alt="Ảnh kết quả có bbox">
+                <div class="boxes" id="boxes"></div>
+                <figcaption>Kết quả</figcaption>
+              </figure>
+              <div class="stage__loading" id="stage-loading" hidden><span class="spinner"></span></div>
             </div>
-          </div>
+            <div class="chips" id="group-filter" aria-label="Lọc theo nhóm"></div>
+          </section>
 
-          <div class="result">
-            <article class="caption-card">
-              <p class="eyebrow">Caption</p>
-              <p class="caption-card__text" id="caption"></p>
-              <div class="counts" id="counts"></div>
-            </article>
-
-            <div class="scene" id="scene-wrap" hidden>
-              <h2 class="block__title">Cấp ảnh</h2>
-              <dl class="metrics" id="scene"></dl>
+          <section class="panel" aria-label="Kết quả">
+            <div class="tabs" role="tablist">
+              <button type="button" role="tab" id="tab-summary" aria-selected="true" aria-controls="pane-summary">Tổng quan</button>
+              <button type="button" role="tab" id="tab-json" aria-selected="false" aria-controls="pane-json">JSON</button>
             </div>
 
-            <div class="objects">
-              <div class="objects__head">
-                <h2 class="block__title">Đối tượng</h2>
-                <div class="seg" id="status-filter" role="group" aria-label="Lọc theo trạng thái"></div>
+            <div class="pane" id="pane-summary" role="tabpanel" aria-labelledby="tab-summary">
+              <article class="caption">
+                <div class="caption__head">
+                  <h2>Caption</h2>
+                  <button class="btn btn--ghost btn--xs" id="copy-caption" type="button">Sao chép</button>
+                </div>
+                <p class="caption__text" id="caption"></p>
+                <p class="caption__note muted" id="caption-note" hidden></p>
+              </article>
+              <div class="scene" id="scene"></div>
+              <div class="detections" id="detections"></div>
+            </div>
+
+            <div class="pane" id="pane-json" role="tabpanel" aria-labelledby="tab-json" hidden>
+              <div class="json__bar">
+                <div class="seg seg--sm" id="json-mode" role="group" aria-label="Phần JSON">
+                  <button type="button" data-json="scope" aria-pressed="true">Kết quả</button>
+                  <button type="button" data-json="full" aria-pressed="false">Toàn bộ</button>
+                </div>
+                <button class="btn btn--ghost btn--xs" id="copy-json" type="button">Sao chép</button>
               </div>
-              <ul class="object-list" id="object-list"></ul>
+              <pre class="json" id="json" tabindex="0"></pre>
             </div>
-
-            <details class="tech">
-              <summary class="block__title">Số liệu kỹ thuật</summary>
-              <dl class="metrics" id="metrics"></dl>
-              <div class="timeline" id="timeline" aria-label="Thời gian từng bước"></div>
-              <div class="timeline-legend" id="timeline-legend"></div>
-              <div class="tech__links" id="tech-links"></div>
-              <div class="repairs" id="repairs"></div>
-            </details>
-          </div>
+          </section>
         </div>
-
-        <section class="compare" id="compare" hidden>
-          <h2 class="block__title">So sánh trong lượt</h2>
-          <div class="compare__grid" id="compare-grid"></div>
-        </section>
       </section>
     </main>
   </div>
 
-  <div class="drawer" id="drawer" role="dialog" aria-modal="false" aria-labelledby="drawer-title" hidden>
-    <div class="drawer__head">
-      <h2 class="drawer__title" id="drawer-title"></h2>
-      <button type="button" class="icon-btn" id="drawer-close" aria-label="Đóng chi tiết">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      </button>
-    </div>
-    <div class="drawer__body" id="drawer-body"></div>
-  </div>
-
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
   <script type="module" src="/static/app.js"></script>
 </body>
 </html>

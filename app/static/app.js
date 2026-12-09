@@ -1,8 +1,9 @@
-// Caption lab: upload, run profiles, inspect boxes, statuses and captions.
-// All server text goes through textContent; nothing is parsed as HTML.
+// Caption lab: upload images, follow each run, read caption, boxes and JSON, browse history.
+// Server text only ever goes through textContent; nothing is parsed as HTML.
 
 const $ = (id) => document.getElementById(id);
-const api = async (path, options) => {
+
+async function api(path, options) {
   const response = await fetch(path, options);
   if (!response.ok) {
     let detail = response.statusText;
@@ -10,21 +11,16 @@ const api = async (path, options) => {
     throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
   }
   return response.json();
-};
+}
 
 function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs)) {
     if (value === null || value === undefined || value === false) continue;
     if (key === "class") el.className = value;
-    else if (key === "style") {
-      for (const [prop, v] of Object.entries(value)) {
-        if (prop.startsWith("--")) el.style.setProperty(prop, v);
-        else el.style[prop] = v;
-      }
-    }
-    else if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
     else if (key === "text") el.textContent = value;
+    else if (key === "style") for (const [p, v] of Object.entries(value)) el.style.setProperty(p, v);
+    else if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
     else el.setAttribute(key, value === true ? "" : value);
   }
   for (const child of children.flat()) {
@@ -34,703 +30,675 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
-const STATUS = {
-  confirmed: "Xác nhận",
-  corrected: "Đã sửa",
-  uncertain: "Chưa chắc",
-  rejected: "Loại",
-  duplicate: "Trùng",
-  not_captioned: "Không đưa vào",
-  not_checked: "Không kiểm",
+// ------------------------------------------------------------------ vocabulary
+const STATUS_VI = {
+  confirmed: "xác nhận", uncertain: "chưa chắc", rejected: "bị loại", duplicate: "trùng",
+  not_checked: "không kiểm",
 };
-const HIDDEN = new Set(["not_captioned", "not_checked"]);
-const STAGE = {
-  queued: "Chờ",
-  normalize: "Chuẩn hoá",
-  detect: "Detection",
-  select: "Chọn vùng",
-  load_caption: "Nạp Qwen",
-  gate: "Cổng ảnh",
-  ground: "Qwen grounding",
-  verify: "Kiểm chứng vùng",
-  write: "Viết caption",
-  done: "Xong",
+const JOB_VI = { queued: "Đang chờ", running: "Đang chạy", ok: "Xong", error: "Lỗi", cancelled: "Đã huỷ" };
+const STAGE_VI = {
+  queued: "Đang chờ tới lượt", normalize: "Chuẩn hoá ảnh", load_caption: "Nạp Qwen",
+  gate: "Cổng ảnh", detect: "Detector", ground: "Qwen tìm vùng chữ", select: "Chọn vùng",
+  verify: "Kiểm chứng từng vật", write: "Viết caption", done: "Xong",
 };
-const STAGE_COLOR = {
-  queued: "#cfccc3", normalize: "#94a3b8", detect: "#0d6b5e", select: "#64748b",
-  load_caption: "#a8a29e", gate: "#be185d", ground: "#ca8a04",
-  verify: "#2563eb", write: "#0e7490",
-};
-const PROFILE_DESC = {
-  v4: "Cổng ảnh, detector + Qwen grounding, mỗi vật một JSON có ràng buộc (lớp và thuộc tính), caption viết từ JSON rồi soát bằng code.",
-};
-const FILTERS = {
-  all: { label: "Tất cả", keep: () => true },
-  kept: { label: "Giữ", keep: (o) => o.status === "confirmed" || o.status === "corrected" },
-  review: { label: "Cần xem", keep: (o) => o.status === "uncertain" || o.status === "rejected" || o.status === "duplicate" },
-  needs_review: { label: "needs_review", keep: (o) => !!o.needs_review, v4: true },
-  needs_ocr: { label: "needs_ocr", keep: (o) => !!o.attributes?.needs_ocr, v4: true },
-};
-const FINAL = new Set(["ok", "error", "cancelled"]);
+const LISTS = [
+  ["objects", "Đối tượng"],
+  ["text_regions", "Vùng chữ"],
+  ["traces", "Dấu vết"],
+];
+const SCENE_SHOWN = ["image_type", "indoor_outdoor", "place", "lighting", "weather", "image_quality", "infrared", "backlit", "scene_disturbed"];
 
+// ------------------------------------------------------------------ state
 const state = {
   config: null,
-  files: [],
-  dirty: new Set(),
   jobs: [],
-  current: null,
-  detail: null,
-  groups: new Set(),
+  current: null,     // the job id shown
+  detail: null,      // its /api/jobs/<id> body
+  picked: [],        // files waiting to be sent
+  mode: "output",
+  jsonMode: "scope",
+  groupsOff: new Set(),
+  selected: null,    // object id pinned in the list
   filter: "all",
-  focus: null,
-  timers: {},
+  query: "",
+  online: true,
 };
 
-const fmtMs = (ms) => ms == null ? "–" : ms >= 10000 ? `${(ms / 1000).toFixed(1)} s` : ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
-const fmtNum = (n) => n == null ? "–" : Number(n).toLocaleString("vi-VN");
-const groupOf = (name) => state.config.groups[name] || { title: name, color: "#6b7280" };
-const statusColor = (s) => `var(--s-${s || "not_captioned"})`;
+const fmtMs = (ms) => (ms == null ? "" : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
+const fmtTime = (t) => {
+  if (!t) return "";
+  const d = new Date(t * 1000), now = new Date();
+  const time = d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === now.toDateString() ? time : `${d.toLocaleDateString("vi-VN")} ${time}`;
+};
+const groupColor = (g) => state.config?.groups?.[g]?.color || "#9ca3af";
+const groupTitle = (g) => state.config?.groups?.[g]?.title || g;
+const classTitle = (c) => state.config?.classes?.[c]?.title || c;
+const groupOf = (c) => state.config?.classes?.[c]?.group;
+const active = (job) => job && (job.status === "queued" || job.status === "running");
 
-// ---------------------------------------------------------------- setup
-
-async function init() {
-  state.config = await api("/api/config");
-  for (const name of Object.keys(state.config.groups)) state.groups.add(name);
-  renderProfiles();
-  renderDetectors();
-  renderLegend();
-  resetTuning();
-  bindForm();
-  bindViewer();
-  pollStatus();
-  await refreshJobs();
-  const fromHash = location.hash.slice(1);
-  if (fromHash && state.jobs.some((j) => j.id === fromHash)) select(fromHash);
+let toastTimer;
+function toast(text) {
+  const el = $("toast");
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
 }
 
-function renderProfiles() {
-  const wrap = $("profiles");
-  wrap.replaceChildren();
-  for (const [name, profile] of Object.entries(state.config.profiles)) {
-    wrap.append(h("label", { class: "profile" },
-      h("input", { type: "checkbox", name: "profile", value: name, checked: name === state.config.default_profile, onchange: updateRunButton }),
-      h("span", { class: "profile__name", text: profile.title }),
-      h("span", { class: "profile__desc", text: PROFILE_DESC[name] || "" }),
-    ));
+async function copy(text, done) {
+  try { await navigator.clipboard.writeText(text); toast(done); }
+  catch { toast("Trình duyệt không cho sao chép"); }
+}
+
+// ------------------------------------------------------------------ server status
+async function pollServer() {
+  const dot = document.querySelector(".pill__dot");
+  try {
+    const s = await api("/api/status");
+    state.online = true;
+    let text, st;
+    if (s.busy) { text = s.queued ? `Đang chạy · ${s.queued} ảnh chờ` : "Đang chạy"; st = "busy"; }
+    else if (s.caption_loaded) { text = "Sẵn sàng · model đã nạp"; st = "ready"; }
+    else { text = "Sẵn sàng · model nạp ở lượt đầu"; st = "idle"; }
+    if (s.gpu_memory) text += ` · GPU trống ${(s.gpu_memory.free_mb / 1024).toFixed(1)}/${(s.gpu_memory.total_mb / 1024).toFixed(0)} GB`;
+    $("server-text").textContent = text;
+    dot.dataset.state = st;
+  } catch {
+    state.online = false;
+    $("server-text").textContent = "Mất kết nối server, đang thử lại…";
+    dot.dataset.state = "down";
   }
 }
 
-function renderDetectors() {
-  $("t-detector").replaceChildren(...Object.entries(state.config.detectors).map(([name, title]) =>
-    h("option", { value: name }, title)));
-}
+// ------------------------------------------------------------------ upload
+const MAX_MB = () => (state.config?.max_upload_bytes || 20e6) / 1e6;
 
-function renderLegend() {
-  $("legend-groups").replaceChildren(...Object.values(state.config.groups).map((g) =>
-    h("span", { class: "chip" }, h("span", { class: "swatch", style: { background: g.color } }), g.title)));
-}
-
-const chosenProfiles = () => [...document.querySelectorAll('input[name="profile"]:checked')].map((i) => i.value);
-
-function resetTuning() {
-  const first = chosenProfiles()[0] || state.config.default_profile;
-  const p = state.config.profiles[first];
-  const defaults = { ...p.thresholds, max_regions: p.max_regions, seed: p.seed, detector: p.detector };
-  for (const input of document.querySelectorAll("[data-key]")) {
-    const key = input.dataset.key;
-    if (input.type === "checkbox") input.checked = !!defaults[key];
-    else input.value = defaults[key];
-    const out = $(`o-${key}`);
-    if (out) out.value = Number(input.value).toFixed(2);
+function addFiles(files) {
+  const errors = [];
+  for (const file of files) {
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) { errors.push(`${file.name}: không phải JPEG/PNG/WebP`); continue; }
+    if (file.size > (state.config?.max_upload_bytes || Infinity)) { errors.push(`${file.name}: quá ${MAX_MB().toFixed(0)} MB`); continue; }
+    state.picked.push({ file, url: URL.createObjectURL(file) });
   }
-  state.dirty.clear();
-  $("tune-badge").hidden = true;
+  showUploadError(errors.join("\n"));
+  renderPicked();
 }
 
-function overrides() {
-  const values = {};
-  for (const key of state.dirty) {
-    const input = document.querySelector(`[data-key="${key}"]`);
-    values[key] = input.type === "checkbox" ? input.checked
-      : input.tagName === "SELECT" ? input.value : Number(input.value);
-  }
-  const out = {};
-  for (const name of chosenProfiles()) out[name] = { ...values };
-  return out;
+function renderPicked() {
+  $("picked").replaceChildren(...state.picked.map((p, i) => h("li", { title: p.file.name },
+    h("img", { src: p.url, alt: p.file.name }),
+    h("button", { type: "button", "aria-label": `Bỏ ${p.file.name}`, text: "×", onclick: () => {
+      URL.revokeObjectURL(p.url); state.picked.splice(i, 1); renderPicked();
+    } }))));
+  const n = state.picked.length;
+  $("run").disabled = n === 0;
+  $("run").textContent = n === 0 ? "Chọn ảnh để chạy" : n === 1 ? "Chạy caption" : `Chạy ${n} ảnh`;
 }
 
-function updateRunButton() {
-  const profiles = chosenProfiles();
-  const runs = state.files.length * profiles.length;
+function showUploadError(text) {
+  $("upload-error").textContent = text;
+  $("upload-error").hidden = !text;
+}
+
+async function submit(event) {
+  event?.preventDefault();
+  if (!state.picked.length) return;
   const button = $("run");
-  button.disabled = runs === 0;
-  button.textContent = !state.files.length ? "Chọn ảnh để chạy"
-    : !profiles.length ? "Chọn ít nhất một profile"
-    : `Chạy ${runs} lượt`;
-  $("compare-note").textContent = profiles.length > 1
-    ? "Mỗi ảnh chạy cả hai profile; xem cạnh nhau ở mục So sánh."
-    : "Chọn cả hai để so sánh trên cùng ảnh.";
-}
-
-function addFiles(list) {
-  const accepted = [...list].filter((f) => /^image\/(jpeg|png|webp)$/.test(f.type));
-  const tooBig = accepted.filter((f) => f.size > state.config.max_upload_bytes);
-  for (const file of accepted) {
-    if (file.size > state.config.max_upload_bytes) continue;
-    if (state.files.some((f) => f.file.name === file.name && f.file.size === file.size)) continue;
-    state.files.push({ file, url: URL.createObjectURL(file) });
+  button.disabled = true;
+  button.textContent = "Đang gửi…";
+  const created = [];
+  const errors = [];
+  for (const p of [...state.picked]) {
+    const body = new FormData();
+    body.append("image", p.file, p.file.name);
+    body.append("profiles", state.config?.default_profile || "v4");
+    try {
+      const reply = await api("/api/jobs", { method: "POST", body });
+      created.push(...reply.jobs);
+      URL.revokeObjectURL(p.url);
+      state.picked.splice(state.picked.indexOf(p), 1);
+    } catch (e) { errors.push(`${p.file.name}: ${e.message}`); }
   }
-  showFormError(tooBig.length ? `${tooBig.length} ảnh vượt giới hạn dung lượng nên không được thêm.` : "");
-  renderThumbs();
+  showUploadError(errors.join("\n"));
+  renderPicked();
+  await refreshJobs();
+  if (created.length) open(created[0].id);
 }
 
-function renderThumbs() {
-  $("thumbs").replaceChildren(...state.files.map((item, index) =>
-    h("li", { class: "thumb" },
-      h("img", { src: item.url, alt: item.file.name }),
-      h("button", {
-        type: "button", "aria-label": `Bỏ ảnh ${item.file.name}`, text: "×",
-        onclick: () => { URL.revokeObjectURL(item.url); state.files.splice(index, 1); renderThumbs(); },
-      }))));
-  updateRunButton();
-}
-
-function showFormError(message) {
-  $("form-error").hidden = !message;
-  $("form-error").textContent = message;
-}
-
-function bindForm() {
+function setupUpload() {
   const drop = $("drop");
   $("files").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
-  for (const type of ["dragenter", "dragover"]) drop.addEventListener(type, (e) => { e.preventDefault(); drop.classList.add("is-over"); });
-  for (const type of ["dragleave", "drop"]) drop.addEventListener(type, () => drop.classList.remove("is-over"));
+  for (const name of ["dragenter", "dragover"]) drop.addEventListener(name, (e) => { e.preventDefault(); drop.classList.add("is-over"); });
+  for (const name of ["dragleave", "drop"]) drop.addEventListener(name, () => drop.classList.remove("is-over"));
   drop.addEventListener("drop", (e) => { e.preventDefault(); addFiles(e.dataTransfer.files); });
-  window.addEventListener("paste", (e) => { if (e.clipboardData?.files?.length) addFiles(e.clipboardData.files); });
-
-  for (const input of document.querySelectorAll("[data-key]")) {
-    input.addEventListener("input", () => {
-      state.dirty.add(input.dataset.key);
-      $("tune-badge").hidden = false;
-      const out = $(`o-${input.dataset.key}`);
-      if (out) out.value = Number(input.value).toFixed(2);
-    });
-  }
-  $("reset").addEventListener("click", resetTuning);
-  $("run-form").addEventListener("submit", (e) => { e.preventDefault(); submit(); });
-  window.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !$("run").disabled) submit();
-    if (e.key === "Escape") closeDrawer();
+  document.addEventListener("paste", (e) => {
+    const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+    if (files.length) addFiles(files);
+  });
+  $("upload").addEventListener("submit", submit);
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") submit();
   });
 }
 
-async function submit() {
-  const button = $("run");
-  const profiles = chosenProfiles();
-  if (!state.files.length || !profiles.length) return;
-  button.disabled = true;
-  button.textContent = "Đang gửi…";
-  showFormError("");
-  let first = null;
-  try {
-    for (const item of state.files) {
-      const body = new FormData();
-      body.append("image", item.file, item.file.name);
-      body.append("profiles", profiles.join(","));
-      body.append("overrides", JSON.stringify(overrides()));
-      const { jobs } = await api("/api/jobs", { method: "POST", body });
-      first ??= jobs[0].id;
-    }
-    for (const item of state.files) URL.revokeObjectURL(item.url);
-    state.files = [];
-    renderThumbs();
-    await refreshJobs();
-    if (first) select(first);
-  } catch (error) {
-    showFormError(`Không gửi được: ${error.message}`);
-  } finally {
-    updateRunButton();
-  }
-}
-
-// ---------------------------------------------------------------- status and history
-
-async function pollStatus() {
-  clearTimeout(state.timers.status);
-  const dot = document.querySelector("#status .dot");
-  try {
-    const s = await api("/api/status");
-    const device = s.device || "CPU";
-    const models = s.caption_loaded ? "model đã nạp" : s.detectors_loaded ? "detector đã nạp" : "model nạp ở lượt đầu";
-    $("status-text").textContent = `${device} · ${models}${s.queued ? ` · ${s.queued} chờ` : ""}`;
-    dot.dataset.state = s.busy || s.queued ? "busy" : "ready";
-  } catch {
-    $("status-text").textContent = "Mất kết nối server";
-    dot.dataset.state = "down";
-  }
-  state.timers.status = setTimeout(pollStatus, 4000);
-}
-
+// ------------------------------------------------------------------ history
 async function refreshJobs() {
-  clearTimeout(state.timers.jobs);
   try {
-    state.jobs = (await api("/api/jobs")).jobs;
+    const { jobs } = await api("/api/jobs?limit=500");
+    state.jobs = jobs;
     renderJobs();
-  } catch { /* status pill shows the outage */ }
-  const active = state.jobs.some((j) => !FINAL.has(j.status));
-  state.timers.jobs = setTimeout(refreshJobs, active ? 1500 : 6000);
+  } catch { /* the status pill says the server is down */ }
 }
 
-function jobSubtitle(job) {
-  if (job.status === "ok") return job.caption || "Không có caption";
-  if (job.status === "error") return `Lỗi: ${job.error}`;
-  if (job.status === "cancelled") return "Đã huỷ";
-  return STAGE[job.stage] || job.stage;
+function matches(job) {
+  if (state.filter === "ok" && job.status !== "ok") return false;
+  if (state.filter === "error" && !(job.status === "error" || job.status === "cancelled")) return false;
+  if (state.filter === "active" && !active(job)) return false;
+  if (!state.query) return true;
+  const q = state.query.toLowerCase();
+  return (job.image?.name || "").toLowerCase().includes(q) || (job.caption || "").toLowerCase().includes(q);
+}
+
+function jobLine(job) {
+  if (job.status === "ok") {
+    const c = job.counts || {};
+    const parts = [`${c.objects ?? 0} vật`];
+    if (c.text_regions) parts.push(`${c.text_regions} chữ`);
+    if (c.traces) parts.push(`${c.traces} dấu vết`);
+    return `${fmtTime(job.created)} · ${parts.join(", ")} · ${fmtMs(job.total_ms)}`;
+  }
+  if (job.status === "running") return `${fmtTime(job.created)} · ${STAGE_VI[job.stage] || job.stage}`;
+  return `${fmtTime(job.created)} · ${JOB_VI[job.status] || job.status}`;
 }
 
 function renderJobs() {
-  $("history-count").textContent = state.jobs.length ? `${state.jobs.length} lượt` : "";
-  if (!state.jobs.length) {
-    $("jobs").replaceChildren(h("li", { class: "note", style: { padding: "4px 8px 8px" }, text: "Chưa có lượt nào." }));
-    return;
+  const shown = state.jobs.filter(matches);
+  $("history-count").textContent = state.jobs.length ? `${state.jobs.length} ảnh` : "";
+  $("jobs-empty").hidden = shown.length > 0;
+  $("jobs-empty").textContent = state.jobs.length ? "Không có ảnh nào khớp." : "Chưa có ảnh nào. Tải ảnh lên để bắt đầu.";
+  const list = $("jobs");
+  const existing = new Map([...list.children].map((li) => [li.dataset.id, li]));
+  const items = shown.map((job) => {
+    const key = `${job.status}|${job.stage}|${job.caption || ""}|${job.id === state.current}`;
+    const old = existing.get(job.id);
+    if (old && old.dataset.key === key) return old;
+    const caption = job.status === "ok" ? (job.caption || "Không có caption")
+      : job.status === "error" ? (job.message || job.error || "Lỗi") : JOB_VI[job.status];
+    return h("li", { "data-id": job.id, "data-key": key },
+      h("button", { type: "button", class: "job-card", "aria-current": job.id === state.current ? "true" : "false", onclick: () => open(job.id) },
+        h("span", { class: "job-card__thumb" },
+          h("img", { src: `/api/jobs/${job.id}/image?size=thumb`, alt: "", loading: "lazy", onerror: (e) => { e.target.remove(); } }),
+          h("span", { class: "job-card__state", "data-status": job.status, title: JOB_VI[job.status] })),
+        h("span", {},
+          h("div", { class: "job-card__name", text: job.image?.name || job.id }),
+          h("div", { class: "job-card__cap", text: caption }),
+          h("div", { class: "job-card__meta", text: jobLine(job) }))));
+  });
+  list.replaceChildren(...items);
+}
+
+function setupHistory() {
+  $("search").addEventListener("input", (e) => { state.query = e.target.value.trim(); renderJobs(); });
+  $("history-filter").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-filter]");
+    if (!b) return;
+    state.filter = b.dataset.filter;
+    for (const x of $("history-filter").children) x.setAttribute("aria-pressed", String(x === b));
+    renderJobs();
+  });
+}
+
+// ------------------------------------------------------------------ one job
+function open(id) {
+  if (location.hash !== `#/job/${id}`) location.hash = `#/job/${id}`;
+  else show(id);
+}
+
+async function show(id) {
+  if (state.current !== id) {
+    state.current = id;
+    state.detail = null;
+    state.selected = null;
+    $("welcome").hidden = true;
+    $("job").hidden = false;
+    $("stage-loading").hidden = false;
+    $("boxes").replaceChildren();
+    for (const img of [$("img-input"), $("img-output")]) img.removeAttribute("src");
+    renderJobs();
   }
-  $("jobs").replaceChildren(...state.jobs.map((job) => h("li", {},
-    h("button", {
-      type: "button", class: "jobitem", "aria-current": job.id === state.current ? "true" : "false",
-      onclick: () => select(job.id),
-    },
-    h("img", { src: `/api/jobs/${job.id}/source`, alt: "", loading: "lazy" }),
-    h("span", { style: { minWidth: 0 } },
-      h("span", { class: "jobitem__name", text: job.image?.name || job.id }),
-      h("span", { class: "jobitem__sub", text: jobSubtitle(job) })),
-    h("span", { style: { display: "grid", gap: "4px", justifyItems: "end" } },
-      h("span", { class: "chip chip--profile", text: job.profile }),
-      statusChip(job))))));
+  await loadDetail();
 }
 
-function statusChip(job) {
-  const label = { ok: "Xong", error: "Lỗi", running: "Đang chạy", queued: "Chờ", cancelled: "Huỷ" }[job.status] || job.status;
-  return h("span", { class: `chip chip--${job.status}`, text: label });
-}
-
-// ---------------------------------------------------------------- job view
-
-function select(id) {
-  state.current = id;
-  state.focus = null;
-  history.replaceState(null, "", `#${id}`);
-  closeDrawer();
+function showWelcome() {
+  state.current = null;
+  state.detail = null;
+  $("job").hidden = true;
+  $("welcome").hidden = false;
   renderJobs();
-  $("empty").hidden = true;
-  $("job").hidden = false;
-  if (matchMedia("(max-width: 900px)").matches) {
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    $("main").scrollIntoView({ behavior: still ? "auto" : "smooth", block: "start" });
-  }
-  loadDetail();
 }
 
+let detailTimer;
 async function loadDetail() {
-  clearTimeout(state.timers.detail);
+  clearTimeout(detailTimer);
   const id = state.current;
+  if (!id) return;
   try {
     const detail = await api(`/api/jobs/${id}`);
-    if (id !== state.current) return;
-    const changed = !state.detail || state.detail.id !== id || state.detail.status !== detail.status
-      || state.detail.stage !== detail.stage;
+    if (state.current !== id) return;
+    const changed = !state.detail || state.detail.status !== detail.status || state.detail.stage !== detail.stage;
     state.detail = detail;
-    if (changed) renderDetail();
-    else renderStepper();
-    if (!FINAL.has(detail.status)) state.timers.detail = setTimeout(loadDetail, 700);
-  } catch (error) {
-    $("job-error").hidden = false;
-    $("job-error").textContent = `Không đọc được lượt chạy: ${error.message}`;
+    if (changed) renderJob();
+    if (active(detail)) detailTimer = setTimeout(loadDetail, 1200);
+  } catch (e) {
+    if (state.current !== id) return;
+    if (/Không có job/.test(e.message)) {
+      toast("Lượt chạy này không còn trong lịch sử");
+      location.hash = "#/";
+      return;
+    }
+    detailTimer = setTimeout(loadDetail, 3000); // the server may be restarting
   }
 }
 
-function siblings() {
+const resultOf = (d) => d?.response?.result || null;
+
+function renderJob() {
   const d = state.detail;
-  return state.jobs.filter((j) => j.batch === d.batch).sort((a, b) => a.profile.localeCompare(b.profile)).reverse();
+  const result = resultOf(d);
+  $("job-title").textContent = d.image?.name || d.id;
+  const meta = [fmtTime(d.created), JOB_VI[d.status]];
+  if (result?.image) meta.push(`${result.image.width}×${result.image.height}`);
+  if (result?.total_ms) meta.push(fmtMs(result.total_ms));
+  $("job-meta").textContent = meta.filter(Boolean).join(" · ");
+  $("open-source").href = `/api/jobs/${d.id}/source`;
+  $("download-json").disabled = !result;
+  $("delete-job").textContent = active(d) ? "Huỷ" : "Xoá";
+  $("delete-job").disabled = d.status === "running";
+
+  renderProgress(d);
+  const err = $("job-error");
+  err.hidden = d.status !== "error";
+  err.textContent = d.status === "error" ? `Không chạy xong (${d.error || "lỗi"}): ${d.message || ""}` : "";
+
+  renderImages(d, result);
+  renderSummary(result);
+  renderJson();
 }
 
-function resultOf(detail) {
-  if (detail.response?.status === "ok") return detail.response.result;
-  return null;
+function renderProgress(d) {
+  const box = $("progress");
+  box.hidden = !active(d);
+  if (box.hidden) return;
+  const stages = (state.config?.stages || []).filter((s) => s !== "queued" && s !== "done");
+  const i = stages.indexOf(d.stage);
+  const share = d.status === "queued" ? 2 : Math.max(5, Math.round(((i + 0.5) / stages.length) * 100));
+  $("progress-fill").style.width = `${share}%`;
+  const since = d.started || d.created;
+  const elapsed = since ? ` · ${Math.round(Date.now() / 1000 - since)} s` : "";
+  $("progress-text").textContent = d.status === "queued"
+    ? `Đang chờ tới lượt${d.queue_position ? ` (thứ ${d.queue_position})` : ""}`
+    : `${STAGE_VI[d.stage] || d.stage}${i >= 0 ? ` · bước ${i + 1}/${stages.length}` : ""}${elapsed}`;
 }
 
-const isV4 = (result) => result?.result_layout === "v4";
-const groupOfClass = (cls) => state.config.classes?.[cls]?.group;
+// ------------------------------------------------------------------ images and boxes
+function renderImages(d, result) {
+  const large = `/api/jobs/${d.id}/image?size=large`;
+  for (const img of [$("img-input"), $("img-output")]) {
+    if (img.dataset.src !== large) {
+      img.dataset.src = large;
+      img.onload = () => {
+        $("stage-loading").hidden = true;
+        if (!resultOf(state.detail)) setAspect(img.naturalWidth, img.naturalHeight);
+      };
+      img.onerror = () => { $("stage-loading").hidden = true; };
+      img.src = large;
+    }
+  }
+  if (result?.image) setAspect(result.image.width, result.image.height);
+  applyMode();
+  renderGroupFilter(result);
+  renderBoxes();
+}
 
-function attributesText(o) {
-  // "nam, người lớn; áo: áo khoác, đen; ..." from attributes_vi, unknown values left out.
+function setAspect(w, h2) {
+  if (!w || !h2) return;
+  for (const f of [$("frame-input"), $("frame-output")]) f.style.setProperty("--ar", String(w / h2));
+}
+
+function applyMode() {
+  const mode = state.mode;
+  $("frame-input").hidden = mode === "output";
+  $("frame-output").hidden = mode === "input";
+  $("stage").classList.toggle("is-split", mode === "split");
+  for (const b of $("view-mode").children) b.setAttribute("aria-pressed", String(b.dataset.mode === mode));
+}
+
+// Every box of the run: the scope's lists, then rejected or duplicate candidates.
+function entries(result) {
+  if (!result) return [];
+  const out = [];
+  for (const [list] of LISTS) {
+    for (const o of result[list] || []) out.push({ ...o, list, group: o.group || groupOf(o.class) });
+  }
+  for (const c of result.candidates || []) {
+    if (c.status !== "rejected" && c.status !== "duplicate") continue;
+    const cls = c.class || c.detector_class;
+    out.push({ ...c, class: cls, group: groupOf(cls), list: "candidates" });
+  }
+  return out;
+}
+
+function visible(e) {
+  if (state.groupsOff.has(e.group)) return false;
+  if (e.status === "uncertain" && !$("opt-uncertain").checked) return false;
+  if ((e.status === "rejected" || e.status === "duplicate") && !$("opt-rejected").checked) return false;
+  return e.status !== "not_checked";
+}
+
+function renderGroupFilter(result) {
+  const counts = {};
+  for (const e of entries(result)) if (e.status === "confirmed") counts[e.group] = (counts[e.group] || 0) + 1;
+  const groups = Object.keys(state.config?.groups || {}).filter((g) => counts[g]);
+  $("group-filter").replaceChildren(...groups.map((g) => h("button", {
+    type: "button", class: "chip", style: { "--c": groupColor(g) },
+    "aria-pressed": String(!state.groupsOff.has(g)),
+    onclick: () => {
+      if (state.groupsOff.has(g)) state.groupsOff.delete(g); else state.groupsOff.add(g);
+      renderGroupFilter(resultOf(state.detail));
+      renderBoxes();
+    },
+  }, h("i"), groupTitle(g), h("b", { text: counts[g] }))));
+}
+
+function renderBoxes() {
+  const result = resultOf(state.detail);
+  const layer = $("boxes");
+  layer.classList.toggle("no-tags", !$("opt-labels").checked);
+  if (!result?.image) { layer.replaceChildren(); return; }
+  const W = result.image.width, H = result.image.height;
+  const shown = entries(result).filter(visible);
+  // big boxes first, so small ones stay on top and clickable
+  shown.sort((a, b) => area(b.bbox) - area(a.bbox));
+  layer.replaceChildren(...shown.map((e) => {
+    const [x1, y1, x2, y2] = e.bbox;
+    const el = h("div", {
+      class: `box${y1 / H < 0.04 ? " tag-inside" : ""}`,
+      "data-id": e.id, "data-status": e.status,
+      style: {
+        "--c": groupColor(e.group),
+        left: `${(x1 / W) * 100}%`, top: `${(y1 / H) * 100}%`,
+        width: `${((x2 - x1) / W) * 100}%`, height: `${((y2 - y1) / H) * 100}%`,
+      },
+      title: `${e.id} · ${classTitle(e.class)} · ${STATUS_VI[e.status] || e.status}`,
+      onmouseenter: () => hot(e.id, true), onmouseleave: () => hot(e.id, false),
+      onclick: () => select(e.id, true),
+    }, h("span", { class: "box__tag", text: `${shortId(e.id)} ${e.label_vi || classTitle(e.class)}` }));
+    return el;
+  }));
+  markSelected();
+}
+
+const area = (b) => (b[2] - b[0]) * (b[3] - b[1]);
+const shortId = (id) => id.replace(/^obj-q?0*/, "#");
+
+function hot(id, on) {
+  for (const el of document.querySelectorAll(`[data-id="${CSS.escape(id)}"]`)) el.classList.toggle("is-hot", on);
+}
+
+function select(id, fromImage) {
+  state.selected = state.selected === id ? null : id;
+  if (state.selected) setTab("summary");
+  markSelected();
+  if (fromImage && state.selected) {
+    document.querySelector(`.det[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+}
+
+function markSelected() {
+  const id = state.selected;
+  for (const el of $("boxes").children) el.classList.toggle("is-dim", Boolean(id) && el.dataset.id !== id);
+  for (const el of document.querySelectorAll(".det")) {
+    const on = el.dataset.id === id;
+    el.classList.toggle("is-selected", on);
+    el.querySelector(".det__more")?.toggleAttribute("hidden", !on);
+  }
+}
+
+// ------------------------------------------------------------------ summary
+function renderSummary(result) {
+  const d = state.detail;
+  const cap = $("caption");
+  if (result) {
+    cap.textContent = result.caption || "Không có caption.";
+    cap.classList.toggle("is-empty", !result.caption);
+  } else {
+    cap.textContent = active(d) ? "Caption sẽ hiện ở đây khi chạy xong." : "Không có kết quả.";
+    cap.classList.add("is-empty");
+  }
+  const check = result?.caption_check;
+  const note = $("caption-note");
+  note.hidden = !check?.rewritten;
+  note.textContent = check?.rewritten ? "Bản nháp có chỗ không khớp JSON nên đã được viết lại." : "";
+  $("copy-caption").disabled = !result?.caption;
+
+  const scene = result?.scene || {};
+  $("scene").replaceChildren(...SCENE_SHOWN
+    .filter((f) => scene[`${f}_vi`] && scene[f] !== "unknown")
+    .map((f) => h("span", { class: "tag" }, h("span", { text: state.config?.fields?.[f] || f }), scene[`${f}_vi`])));
+
+  const all = entries(result);
+  const sections = [];
+  for (const [list, title] of LISTS) {
+    const items = all.filter((e) => e.list === list);
+    if (!result) break;
+    sections.push(h("section", { class: "det-group" },
+      h("div", { class: "det-group__head" },
+        h("h3", { class: "section-title", text: title }),
+        h("span", { class: "muted", style: { "font-size": "12px" }, text: items.length ? `${items.filter((e) => e.status === "confirmed").length} xác nhận${items.some((e) => e.status === "uncertain") ? ` · ${items.filter((e) => e.status === "uncertain").length} chưa chắc` : ""}` : "" })),
+      items.length ? items.map(detRow) : h("p", { class: "det-empty", text: "Không có." })));
+  }
+  const dropped = all.filter((e) => e.list === "candidates");
+  if (dropped.length) {
+    sections.push(h("details", { class: "det-group" },
+      h("summary", { class: "section-title", style: { cursor: "pointer" }, text: `Bị loại hoặc trùng (${dropped.length})` }),
+      dropped.map(detRow)));
+  }
+  $("detections").replaceChildren(...sections);
+  markSelected();
+}
+
+// Fields the scope nests or adds; the rest are named by /api/config.
+const FIELD_EXTRA = { upper: "áo", lower: "quần, váy", doc_form: "loại giấy tờ", rider_count: "số người trên xe" };
+// The class already says these.
+const SAME_AS_CLASS = new Set(["vehicle_type", "asset_type", "region_type", "shape_group", "trace_type", "device_type", "crop", "needs_ocr"]);
+
+function attributesText(e) {
+  const vi = e.attributes_vi || {};
+  const raw = e.attributes || {};
+  const fields = { ...(state.config?.fields || {}), ...FIELD_EXTRA };
   const parts = [];
-  for (const [field, value] of Object.entries(o.attributes_vi || {})) {
-    if (value == null || value === "" || value === "không rõ") continue;
-    parts.push(`${state.config.fields?.[field] || field}: ${value}`);
+  for (const [field, value] of Object.entries(vi)) {
+    if (!value || value === "không rõ" || SAME_AS_CLASS.has(field)) continue;
+    if (field === "headwear_color" && (raw.headwear === "none" || raw.headwear === "unknown")) continue;
+    parts.push(`${fields[field] || field}: ${value}`);
   }
   return parts.join(" · ");
 }
 
-function objectsOf(detail) {
-  const result = resultOf(detail);
-  if (isV4(result)) {
-    const kept = ["objects", "text_regions", "traces"].flatMap((key) => (result[key] || []).map((o) => ({
-      ...o, category: o.group, bbox_2d: o.bbox, name_vi: o.label_vi, description_vi: attributesText(o),
-      score: o.class_p,
-    })));
-    const others = (result.candidates || []).map((o) => ({
-      ...o, category: groupOfClass(o.class || o.detector_class), bbox_2d: o.bbox,
-      name_vi: state.config.classes?.[o.class || o.detector_class]?.title || o.label,
-    }));
-    return [...kept, ...others];
-  }
-  // Checked objects, then unchecked detections with their detector group as category.
-  if (result) return [...(result.objects || []), ...(result.candidates || []).map((o) => ({ ...o, category: o.detector_category ?? o.category }))];
-  return (detail.detection?.objects || []).map((o) => ({ ...o, status: null }));
+function detRow(e) {
+  const more = [
+    ["bbox", e.bbox.map((v) => Math.round(v)).join(", ")],
+    ["nhãn detector", e.label],
+    ["điểm detector", e.score != null ? Number(e.score).toFixed(3) : null],
+    ["nguồn", [e.source, e.score_source].filter(Boolean).join(" / ")],
+    ["P(lớp)", e.class_p != null ? Number(e.class_p).toFixed(3) : null],
+    ["P(kiểm tra)", e.verification?.check_p != null ? Number(e.verification.check_p).toFixed(3) : null],
+    ["vị trí", e.region_vi],
+    ["thuộc về", e.parent_id],
+    ["lý do", e.reason || e.verification?.reason || null],
+    ["trùng với", e.duplicate_of],
+  ].filter(([, v]) => v);
+  const attrs = attributesText(e);
+  return h("div", {
+    class: "det", "data-id": e.id, "data-status": e.status, style: { "--c": groupColor(e.group) },
+    tabindex: "0", role: "button",
+    onmouseenter: () => hot(e.id, true), onmouseleave: () => hot(e.id, false),
+    onclick: () => select(e.id, false),
+    onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); select(e.id, false); } },
+  },
+  h("span", { class: "det__bar" }),
+  h("div", {},
+    h("div", { class: "det__name" }, e.label_vi || classTitle(e.class), h("small", { text: shortId(e.id) })),
+    attrs ? h("div", { class: "det__attrs", text: attrs }) : null),
+  h("div", {},
+    h("span", { class: "badge", "data-status": e.status, text: STATUS_VI[e.status] || e.status }),
+    e.needs_review ? h("span", { class: "badge badge--review", text: "cần xem" }) : null),
+  h("dl", { class: "det__more", hidden: true }, more.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: String(v) })])));
 }
 
-function renderDetail() {
-  const d = state.detail;
-  const profile = state.config.profiles[d.profile];
-  $("job-title").textContent = d.image?.name || d.id;
-  const when = new Date(d.created * 1000).toLocaleString("vi-VN");
-  $("job-meta").textContent = `${profile?.title || d.profile} · ${when}`;
-  renderTabs();
-  renderStepper();
-
-  const error = $("job-error");
-  if (d.status === "error") {
-    error.hidden = false;
-    error.replaceChildren(h("strong", { text: "Lượt chạy lỗi. " }), h("code", { text: d.error }), " ", d.message || "");
-  } else if (d.status === "cancelled") {
-    error.hidden = false;
-    error.textContent = "Lượt này đã bị huỷ trước khi chạy.";
-  } else error.hidden = true;
-
-  const photo = $("photo");
-  const hasImage = d.detection?.image || resultOf(d);
-  const src = hasImage ? `/api/jobs/${d.id}/file?path=normalized.png` : `/api/jobs/${d.id}/source`;
-  if (photo.dataset.src !== src) {
-    photo.dataset.src = src;
-    photo.src = src;
-  }
-  renderResult();
-  renderCompare();
+// ------------------------------------------------------------------ JSON
+function scopeJson(result) {
+  if (!result) return null;
+  const keys = ["scene", "objects", "text_regions", "traces", "caption"];
+  return Object.fromEntries(keys.filter((k) => k in result).map((k) => [k, result[k]]));
 }
 
-function renderTabs() {
-  const list = siblings();
-  $("job-tabs").hidden = list.length < 2;
-  $("job-tabs").replaceChildren(...list.map((job) => h("button", {
-    type: "button", role: "tab", class: "tab", "data-status": job.status,
-    "aria-selected": job.id === state.current ? "true" : "false",
-    onclick: () => select(job.id),
-  }, h("span", { class: "mini" }), state.config.profiles[job.profile]?.title || job.profile)));
-}
-
-function stageTimes(detail) {
-  const events = detail.events || [];
-  const end = detail.finished || Date.now() / 1000;
-  return events.map((e, i) => ({ stage: e.stage, ms: ((events[i + 1]?.t ?? end) - e.t) * 1000, details: e }));
-}
-
-function renderStepper() {
-  const d = state.detail;
-  const times = stageTimes(d);
-  const seen = new Map(times.map((t) => [t.stage, t]));
-  const stages = state.config.profile_stages?.[d.profile] || state.config.stages;
-  const order = stages.filter((s) => s !== "queued" || d.status === "queued");
-  const finalStage = d.status === "ok" ? "done" : d.stage;
-  $("stepper").replaceChildren(...order.map((stage) => {
-    let status = "todo";
-    if (seen.has(stage)) status = "done";
-    if (stage === finalStage && d.status !== "ok") status = d.status === "error" ? "failed" : "current";
-    if (stage === "done" && d.status === "ok") status = "done";
-    const t = seen.get(stage);
-    return h("li", { "data-state": status },
-      STAGE[stage] || stage,
-      t && stage !== "done" && status !== "todo" ? h("span", { class: "time", text: fmtMs(t.ms) }) : null);
-  }));
-  $("stepper").hidden = d.status === "ok" && !d.events?.length;
-}
-
-function renderResult() {
-  const d = state.detail;
-  const result = resultOf(d);
-  const objects = objectsOf(d);
-  $("caption").textContent = result?.caption || "";
-  const counts = {};
-  for (const o of objects) if (o.status) counts[o.status] = (counts[o.status] || 0) + 1;
-  $("counts").replaceChildren(...Object.keys(STATUS).filter((s) => counts[s]).map((s) =>
-    h("span", { class: "badge", style: { "--sc": statusColor(s) } }, `${STATUS[s]} ${counts[s]}`)));
-  if (!result && objects.length) {
-    $("counts").append(h("span", { class: "note", text: `${objects.length} box từ detection, chưa kiểm chứng.` }));
-  }
-  renderScene(result);
-  renderGroupChips(objects);
-  renderStatusFilter();
-  renderObjects();
-  renderTech(result);
-}
-
-function renderScene(result) {
-  const scene = isV4(result) ? result.scene : null;
-  $("scene-wrap").hidden = !scene;
-  if (!scene) return;
-  const confidence = result.gate?.confidence || {};
-  $("scene").replaceChildren(...state.config.scene_fields.filter((f) => scene[f] != null).map((f) =>
-    h("div", { class: scene[f] === "unknown" ? "is-unknown" : null },
-      h("dt", { text: state.config.fields?.[f] || f }),
-      h("dd", { title: confidence[f] != null ? `p = ${confidence[f].toFixed(2)}` : null, text: scene[`${f}_vi`] ?? scene[f] }))));
-}
-
-function renderGroupChips(objects) {
-  // A finished result counts only accepted objects per group; detections count every box.
+function currentJson() {
   const result = resultOf(state.detail);
-  const groups = result?.groups;
-  const counts = {};
-  if (isV4(result)) for (const o of objects) { if (o.status === "confirmed") counts[o.category] = (counts[o.category] || 0) + 1; }
-  else if (groups) for (const [name, ids] of Object.entries(groups)) counts[name] = ids.length;
-  else for (const o of objects) counts[o.category] = (counts[o.category] || 0) + 1;
-  $("group-filter").replaceChildren(...Object.entries(state.config.groups).map(([name, g]) =>
-    h("button", {
-      type: "button", class: "gchip", "aria-pressed": state.groups.has(name) ? "true" : "false",
-      title: `${g.labels} nhãn`,
-      onclick: () => { state.groups.has(name) ? state.groups.delete(name) : state.groups.add(name); renderResult(); },
-    }, h("span", { class: "swatch", style: { background: g.color } }), g.title, h("b", { text: counts[name] || 0 }))));
+  if (state.jsonMode === "full") return state.detail?.response || null;
+  return scopeJson(result);
 }
 
-function renderStatusFilter() {
-  const v4 = isV4(resultOf(state.detail));
-  if (!v4 && FILTERS[state.filter].v4) state.filter = "all";
-  $("status-filter").replaceChildren(...Object.entries(FILTERS).filter(([, f]) => v4 || !f.v4).map(([key, f]) => h("button", {
-    type: "button", "aria-pressed": state.filter === key ? "true" : "false", text: f.label,
-    onclick: () => { state.filter = key; renderResult(); },
-  })));
+// JSON with arrays of plain values (bbox, lists of words) kept on one line.
+function pretty(data) {
+  return JSON.stringify(data, null, 2).replace(/\[\s*\n\s*([^\[\]{}]*?)\s*\n\s*\]/g,
+    (m, inner) => `[${inner.replace(/,\s*\n\s*/g, ", ")}]`);
 }
 
-function visibleObjects() {
-  const showHidden = $("show-hidden").checked;
-  return objectsOf(state.detail).filter((o) =>
-    state.groups.has(o.category)
-    && (!HIDDEN.has(o.status) || showHidden)
-    && (!o.status || HIDDEN.has(o.status) || FILTERS[state.filter].keep(o)));
-}
-
-function renderObjects() {
-  const list = visibleObjects().slice().sort((a, b) => (b.score || 0) - (a.score || 0));
-  if (!list.length) {
-    $("object-list").replaceChildren(h("li", { class: "note", style: { padding: "8px" }, text: "Không có đối tượng khớp bộ lọc." }));
-  } else {
-    $("object-list").replaceChildren(...list.map((o) => {
-      const g = groupOf(o.category);
-      return h("li", {},
-        h("button", {
-          type: "button", class: "obj", "data-id": o.id, style: { "--c": g.color },
-          onmouseenter: () => setFocus(o.id), onmouseleave: () => setFocus(null),
-          onfocus: () => setFocus(o.id), onblur: () => setFocus(null),
-          onclick: () => openDrawer(o.id),
-        },
-        h("span", { class: "obj__bar" }),
-        h("span", {},
-          h("span", { class: "obj__name", text: o.name_vi || o.label }),
-          o.description_vi ? h("span", { class: "obj__desc", style: { display: "block" }, text: o.description_vi }) : null,
-          h("span", { class: "obj__meta", style: { display: "block" }, text: [o.id, o.label, g.title, o.region_vi, o.source && o.source !== "detector" ? o.source : null, o.needs_review ? "needs_review" : null, o.attributes?.needs_ocr ? "needs_ocr" : null].filter(Boolean).join(" · ") })),
-        h("span", { class: "obj__side" },
-          o.status ? h("span", { class: "badge", style: { "--sc": statusColor(o.status) }, text: STATUS[o.status] || o.status }) : null,
-          h("span", { class: "score", text: o.score != null ? o.score.toFixed(2) : "" }))));
-    }));
+function highlight(text) {
+  // tokens of JSON.stringify output: keys, strings, numbers, true/false/null
+  const re = /("(?:\\.|[^"\\])*")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b/g;
+  const out = document.createDocumentFragment();
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.append(text.slice(last, m.index));
+    if (m[1]) {
+      out.append(h("span", { class: m[2] ? "k" : "s", text: m[1] }));
+      if (m[2]) out.append(m[2]);
+    } else if (m[3]) out.append(h("span", { class: "n", text: m[3] }));
+    else out.append(h("span", { class: "b", text: m[4] }));
+    last = re.lastIndex;
   }
-  renderBoxes();
+  out.append(text.slice(last));
+  return out;
 }
 
-function renderBoxes() {
-  const d = state.detail;
-  const image = resultOf(d)?.image || d.detection?.image;
-  const boxes = $("boxes");
-  if (!image) { boxes.replaceChildren(); return; }
-  const { width, height } = image;
-  boxes.replaceChildren(...visibleObjects().map((o) => {
-    const [x1, y1, x2, y2] = o.bbox_2d;
-    const g = groupOf(o.category);
-    const box = h("div", {
-      class: `box${y1 / height < 0.06 ? " is-low" : ""}`,
-      "data-id": o.id, "data-status": o.status || "none",
-      style: {
-        "--c": g.color, left: `${(x1 / width) * 100}%`, top: `${(y1 / height) * 100}%`,
-        width: `${((x2 - x1) / width) * 100}%`, height: `${((y2 - y1) / height) * 100}%`,
-      },
-      onmouseenter: () => setFocus(o.id), onmouseleave: () => setFocus(null),
-      onclick: () => openDrawer(o.id),
-    }, h("span", { class: "box__tag", text: `${o.name_vi || o.label}${o.score != null ? ` ${o.score.toFixed(2)}` : ""}` }));
-    return box;
-  }));
-  boxes.classList.toggle("hide-labels", !$("show-labels").checked);
-  placeBoxes();
+function renderJson() {
+  const data = currentJson();
+  const pre = $("json");
+  if (!data) { pre.textContent = active(state.detail) ? "JSON sẽ hiện khi chạy xong." : "Không có JSON."; return; }
+  pre.replaceChildren(highlight(pretty(data)));
+  for (const b of $("json-mode").children) b.setAttribute("aria-pressed", String(b.dataset.json === state.jsonMode));
 }
 
-function placeBoxes() {
-  const photo = $("photo");
-  const boxes = $("boxes");
-  Object.assign(boxes.style, {
-    left: `${photo.offsetLeft}px`, top: `${photo.offsetTop}px`,
-    width: `${photo.clientWidth}px`, height: `${photo.clientHeight}px`,
+function setTab(name) {
+  const json = name === "json";
+  $("tab-summary").setAttribute("aria-selected", String(!json));
+  $("tab-json").setAttribute("aria-selected", String(json));
+  $("pane-summary").hidden = json;
+  $("pane-json").hidden = !json;
+}
+
+// ------------------------------------------------------------------ actions
+function setupJob() {
+  $("view-mode").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-mode]");
+    if (!b) return;
+    state.mode = b.dataset.mode;
+    localStorage.setItem("caption-lab:mode", state.mode);
+    applyMode();
+  });
+  for (const id of ["opt-labels", "opt-uncertain", "opt-rejected"]) {
+    $(id).addEventListener("change", () => {
+      localStorage.setItem(`caption-lab:${id}`, String($(id).checked));
+      renderBoxes();
+    });
+  }
+  $("tab-summary").addEventListener("click", () => setTab("summary"));
+  $("tab-json").addEventListener("click", () => setTab("json"));
+  $("json-mode").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-json]");
+    if (!b) return;
+    state.jsonMode = b.dataset.json;
+    renderJson();
+  });
+  $("copy-caption").addEventListener("click", () => copy(resultOf(state.detail)?.caption || "", "Đã sao chép caption"));
+  $("copy-json").addEventListener("click", () => copy(pretty(currentJson()), "Đã sao chép JSON"));
+  $("download-json").addEventListener("click", () => {
+    const data = state.detail?.response;
+    if (!data) return;
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const a = h("a", { href: URL.createObjectURL(blob), download: `${(state.detail.image?.name || state.detail.id).replace(/\.[^.]+$/, "")}.json` });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  $("delete-job").addEventListener("click", async () => {
+    const d = state.detail;
+    if (!d) return;
+    const cancelling = d.status === "queued";
+    if (!cancelling && !confirm(`Xoá "${d.image?.name || d.id}" và kết quả của nó khỏi lịch sử?`)) return;
+    try {
+      await api(`/api/jobs/${d.id}`, { method: "DELETE" });
+      toast(cancelling ? "Đã huỷ" : "Đã xoá");
+      await refreshJobs();
+      if (cancelling) loadDetail(); else location.hash = "#/";
+    } catch (e) { toast(e.message); }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.selected) select(state.selected);
   });
 }
 
-function setFocus(id) {
-  state.focus = id;
-  $("boxes").classList.toggle("has-focus", !!id);
-  for (const el of document.querySelectorAll(".box, .obj")) el.classList.toggle("is-focus", el.dataset.id === id);
-}
-
-function bindViewer() {
-  $("photo").addEventListener("load", placeBoxes);
-  new ResizeObserver(placeBoxes).observe($("canvas"));
-  $("show-labels").addEventListener("change", renderBoxes);
-  $("show-hidden").addEventListener("change", renderResult);
-  $("drawer-close").addEventListener("click", closeDrawer);
-}
-
-function renderTech(result) {
-  const d = state.detail;
-  const usage = result?.usage || {};
-  const timing = result?.timing || {};
-  const blocks = result?.visual_blocks || {};
-  const v4 = isV4(result);
-  const steps = v4 ? ["gate", "detect", "ground", "check", "caption"].map((k) => [`${STAGE[k === "check" ? "verify" : k === "caption" ? "write" : k]}`, fmtMs(timing[`${k}_ms`])]) : [];
-  const calls = v4 ? Object.entries(usage).map(([k, n]) => [`Lượt gọi ${k}`, fmtNum(n)]) : [];
-  const items = v4 ? [
-    ["Tổng", fmtMs(result?.total_ms)],
-    ...steps,
-    ...calls,
-    ["Box detector", fmtNum(result.detection_summary?.detector_objects)],
-    ["Box Qwen", fmtNum(result.detection_summary?.qwen_objects)],
-    ["Vùng kiểm chứng", fmtNum(result.detection_summary?.selected)],
-    ["Dtype", result.runtime?.dtype || "–"],
-  ] : [
-    ["Tổng", fmtMs(result?.total_ms)],
-    ["Detection", fmtMs(d.detection?.latency_ms)],
-    ["Forward detector", fmtNum(d.detection?.forwards)],
-    ["Detector theo chữ", d.detection ? state.config.detectors[d.detection.grounding] || d.detection.grounding : "–"],
-    ["Sinh", fmtMs(timing.generation_ms)],
-    ["Token vào", fmtNum(usage.prompt_tokens)],
-    ["Token ra", fmtNum(usage.completion_tokens)],
-    ["Token/giây", timing.tokens_per_second ? timing.tokens_per_second.toFixed(1) : "–"],
-    ["Vùng gửi Qwen", fmtNum(blocks.regions?.length ?? blocks.mapping?.length)],
-    ["Token/crop tối đa", fmtNum(blocks.crop_max_tokens)],
-    ["VRAM đỉnh", timing.cuda_peak_allocated_bytes ? `${(timing.cuda_peak_allocated_bytes / 2 ** 30).toFixed(2)} GB` : "–"],
-  ];
-  $("metrics").replaceChildren(...items.map(([k, v]) => h("div", {}, h("dt", { text: k }), h("dd", { text: v }))));
-
-  const times = stageTimes(d).filter((t) => t.stage !== "done" && t.stage !== "queued");
-  const total = times.reduce((sum, t) => sum + t.ms, 0) || 1;
-  $("timeline").replaceChildren(...times.map((t) => h("span", {
-    title: `${STAGE[t.stage]}: ${fmtMs(t.ms)}`, style: { width: `${(t.ms / total) * 100}%`, background: STAGE_COLOR[t.stage] || "#999" },
-  })));
-  $("timeline-legend").replaceChildren(...times.filter((t) => t.ms / total > 0.01).map((t) =>
-    h("span", {}, h("i", { style: { background: STAGE_COLOR[t.stage] || "#999" } }), `${STAGE[t.stage]} ${fmtMs(t.ms)}`)));
-
-  const attempt = result?.archive?.attempt_id;
-  const file = (path) => `/api/jobs/${d.id}/file?path=${encodeURIComponent(path)}`;
-  const links = [["JSON kết quả", file("response.json")], ["JSON detection", file("detection/response.json")]];
-  if (attempt) {
-    links.push(["Nhật ký các lượt gọi Qwen", file(`caption/${attempt}/calls.jsonl`)]);
+function restorePrefs() {
+  const mode = localStorage.getItem("caption-lab:mode");
+  if (["output", "input", "split"].includes(mode)) state.mode = mode;
+  for (const id of ["opt-labels", "opt-uncertain", "opt-rejected"]) {
+    const v = localStorage.getItem(`caption-lab:${id}`);
+    if (v !== null) $(id).checked = v === "true";
   }
-  $("tech-links").replaceChildren(...links.map(([label, href]) => h("a", { class: "link", href, target: "_blank", rel: "noopener", text: label })));
-  const check = result?.caption_check;
-  const repairs = [
-    ...(check?.problems || []).map(([kind, phrase]) => `soát caption: ${kind} “${phrase}”`),
-    ...(result?.repairs || []),
-    ...(check?.checks || []).map((c) => `soát caption: “${c.phrase}” P(có)=${c.p_yes.toFixed(2)}`),
-    ...(check?.rewritten ? [`caption viết lại; bản nháp: ${check.draft}`] : []),
-    ...(check?.dropped || []).map((s) => `bỏ câu: ${s}`),
-    ...(check?.read_text_removed || []).map((t) => `bỏ chữ đọc từ ảnh: ${t}`),
-  ];
-  $("repairs").replaceChildren(repairs.length
-    ? h("div", {}, h("p", { class: "eyebrow", text: `Sửa và soát (${repairs.length})` }), ...repairs.map((r) => h("div", { text: r })))
-    : h("p", { class: "note", text: result ? "Không có gì phải sửa." : "" }));
 }
 
-function renderCompare() {
-  const list = siblings();
-  $("compare").hidden = list.length < 2;
-  $("compare-grid").replaceChildren(...list.map((job) => {
-    const s = job.statuses || {};
-    const kept = (s.confirmed || 0) + (s.corrected || 0);
-    const review = (s.uncertain || 0) + (s.rejected || 0) + (s.duplicate || 0);
-    return h("button", { type: "button", class: "ccard", "aria-current": job.id === state.current ? "true" : "false", onclick: () => select(job.id) },
-      h("span", { class: "ccard__head" }, h("span", { class: "chip chip--profile", text: state.config.profiles[job.profile]?.title || job.profile }), statusChip(job)),
-      h("span", { class: "ccard__cap", text: job.caption || jobSubtitle(job) }),
-      h("span", { class: "ccard__nums", text: job.status === "ok" ? `giữ ${kept} · cần xem ${review} · bỏ ${s.not_captioned || 0} · ${fmtMs(job.total_ms)}` : "" }));
-  }));
+function route() {
+  const m = location.hash.match(/^#\/job\/([\w-]+)/);
+  if (m) show(m[1]); else showWelcome();
 }
 
-// ---------------------------------------------------------------- detail drawer
-
-function openDrawer(id) {
-  const d = state.detail;
-  const o = objectsOf(d).find((x) => x.id === id);
-  if (!o) return;
-  const g = groupOf(o.category);
-  $("drawer-title").textContent = o.name_vi || o.label;
-  const crop = h("canvas", { width: 320, height: 320, "aria-label": "Vùng trên ảnh" });
-  drawCrop(crop, o.bbox_2d);
-  const attempt = resultOf(d)?.archive?.attempt_id;
-  const seen = attempt
-    ? h("figure", {}, h("img", { src: `/api/jobs/${d.id}/file?path=${encodeURIComponent(`caption/${attempt}/crops/${o.id}.jpg`)}`, alt: "Ảnh crop Qwen nhận", onerror: (e) => e.target.closest("figure").remove() }), h("figcaption", { text: "Qwen nhận (đã resize)" }))
-    : null;
-  const sources = (o.sources || []).map((s) => `${s.detector} ${Number(s.score).toFixed(2)} “${s.label}”`).join(" · ");
-  const rows = [
-    ["ID", h("code", { text: o.id })],
-    ["Trạng thái", o.status ? h("span", { class: "badge", style: { "--sc": statusColor(o.status) }, text: STATUS[o.status] || o.status }) : "chưa kiểm chứng"],
-    ["Nhóm", h("span", { style: { display: "inline-flex", gap: "6px", alignItems: "center" } }, h("span", { class: "swatch", style: { background: g.color } }), g.title)],
-    ["Detector", o.label],
-    ["Score", o.score != null ? o.score.toFixed(3) : "–"],
-    ["Nguồn", sources || "–"],
-    ["Bbox", h("code", { text: o.bbox_2d.map((v) => Math.round(v)).join(", ") })],
-    o.description_vi ? ["Mô tả", o.description_vi] : null,
-    o.verification?.open_name ? ["Tên tự gọi", o.verification.open_name.text] : null,
-    o.verification?.options ? ["Kiểm chứng", [...o.verification.options].sort((a, b) => b.p - a.p).slice(0, 4).map((x) => `${x.text} ${x.p.toFixed(2)}`).join(" · ")] : null,
-    o.verification?.agreement != null ? ["Đồng thuận thứ tự", `${Math.round(o.verification.agreement * 100)}%`] : null,
-    o.duplicate_of ? ["Trùng với", o.duplicate_of] : null,
-    o.not_captioned ? ["Lý do bỏ", o.not_captioned.reason] : null,
-    o.region_vi ? ["Vùng 3×3", o.region_vi] : null,
-    o.parent_id ? ["Thuộc về", h("button", { type: "button", class: "ref", text: o.parent_id, onclick: () => openDrawer(o.parent_id) })] : null,
-    o.class_p != null ? ["Lớp", `${o.class} (p = ${o.class_p.toFixed(2)}; ứng viên: ${(o.verification?.candidates || []).join(", ")})`] : null,
-    o.needs_review ? ["needs_review", "có"] : null,
-    ...Object.entries(o.attributes_vi || {}).map(([field, value]) => [state.config.fields?.[field] || field, value ?? "–"]),
-    o.attributes?.needs_ocr != null ? ["needs_ocr", o.attributes.needs_ocr ? "có" : "không"] : null,
-    o.reason && !o.class_p ? ["Lý do", o.reason] : null,
-  ].filter(Boolean);
-  $("drawer-body").replaceChildren(
-    h("div", { class: "pair" }, h("figure", {}, crop, h("figcaption", { text: "Vùng trên ảnh" })), seen),
-    h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)])));
-  $("drawer").hidden = false;
-  setFocus(id);
-}
-
-function drawCrop(canvas, box) {
-  const img = $("photo");
-  const ctx = canvas.getContext("2d");
-  const draw = () => {
-    const [x1, y1, x2, y2] = box;
-    const pad = Math.max((x2 - x1), (y2 - y1)) * 0.15;
-    const sx = Math.max(0, x1 - pad), sy = Math.max(0, y1 - pad);
-    const sw = Math.min(img.naturalWidth, x2 + pad) - sx, sh = Math.min(img.naturalHeight, y2 + pad) - sy;
-    const scale = Math.min(canvas.width / sw, canvas.height / sh);
-    const w = sw * scale, h2 = sh * scale;
-    ctx.fillStyle = "#1b1c1e";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, sx, sy, sw, sh, (canvas.width - w) / 2, (canvas.height - h2) / 2, w, h2);
+// ------------------------------------------------------------------ start
+async function start() {
+  restorePrefs();
+  setupUpload();
+  setupHistory();
+  setupJob();
+  pollServer();
+  setInterval(pollServer, 5000);
+  for (;;) {
+    try { state.config = await api("/api/config"); break; }
+    catch { $("server-text").textContent = "Đang chờ server…"; await new Promise((r) => setTimeout(r, 2000)); }
+  }
+  $("welcome-legend").replaceChildren(...Object.entries(state.config.groups).map(([g, v]) =>
+    h("span", { class: "chip chip--static", style: { "--c": v.color } }, h("i"), v.title)));
+  await refreshJobs();
+  window.addEventListener("hashchange", route);
+  route();
+  // history refresh: fast while something runs, slow otherwise
+  const tick = async () => {
+    await refreshJobs();
+    setTimeout(tick, state.jobs.some(active) ? 2500 : 15000);
   };
-  if (img.complete && img.naturalWidth) draw(); else img.addEventListener("load", draw, { once: true });
+  setTimeout(tick, 2500);
 }
 
-function closeDrawer() {
-  $("drawer").hidden = true;
-}
-
-init().catch((error) => {
-  $("status-text").textContent = `Không khởi động được: ${error.message}`;
-});
+start();

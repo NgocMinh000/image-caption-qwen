@@ -111,17 +111,32 @@ Transformers khóa commit `fd3cf0140de03f7619ac95b5cfed05b711ff9e22`. Torch 2.6.
 ## Giao diện thử nghiệm
 
 ```bash
-.venv-region-tokens/bin/python -m app.web --models-root models --output outputs/web --port 8090
+.venv-region-tokens/bin/python -m app.web --models-root models --output outputs/web --port 8091
 ```
 
-Mở `http://127.0.0.1:8090/`; nếu chạy trên server qua SSH, forward cổng 8090. Model nạp ở lượt đầu và giữ trên GPU giữa các lượt, nên cần đủ VRAM cho DINO, OWLv2 và Qwen cùng lúc.
+Mở `http://127.0.0.1:8091/`. Nếu chạy trên server qua SSH, forward cổng trước: `ssh -L 8091:127.0.0.1:8091 <server>`.
 
-- **Chạy:** kéo thả, chọn hoặc dán (Ctrl+V) một hay nhiều ảnh, chọn profile, rồi bấm chạy (Ctrl+Enter). Mục Tinh chỉnh đổi ngưỡng, số vùng, seed và detector cho riêng lượt đó.
-- **Hàng đợi:** các lượt chạy lần lượt trên một GPU. Thanh tiến độ hiển thị từng bước kèm thời gian.
-- **Xem kết quả:** khối bối cảnh hiện các trường của cổng ảnh. Box tô màu theo nhóm; nét liền là xác nhận, nét đứt là chưa chắc, nét chấm là loại, trùng hoặc không kiểm. Rê chuột lên box hay dòng trong danh sách để làm nổi vật tương ứng; bấm để xem vùng, crop Qwen nhận, lớp, thuộc tính, `region`, `parent_id`, nhãn detector, score và nguồn. Lọc được theo nhóm, trạng thái, `needs_review` và `needs_ocr`.
-- **Số liệu kỹ thuật:** thời gian từng bước, token vào/ra, token/giây, VRAM đỉnh, JSON thô và các chỗ JSON phải sửa. Có nhật ký mọi lượt gọi Qwen (`calls.jsonl`), xác suất từng trường khi bấm vào vật, và các bước soát caption.
+- **Chạy:** kéo thả, chọn hoặc dán (Ctrl+V) một hay nhiều ảnh, rồi bấm chạy (Ctrl+Enter). Các ảnh chạy lần lượt trên một GPU. Thanh tiến độ hiện bước đang chạy và thời gian đã chạy.
+- **Ảnh:**
+  - Ba chế độ xem: *Kết quả + bbox*, *Ảnh đầu vào* và *Song song*.
+  - Box tô màu theo nhóm. Nét liền là xác nhận, nét đứt là chưa chắc, nét chấm là bị loại hoặc trùng.
+  - Có thể bật/tắt nhãn, box chưa chắc và box bị loại, và lọc box theo nhóm.
+  - Rê chuột lên box hay dòng trong danh sách để làm nổi vật tương ứng. Bấm vào để xem bbox, nhãn và điểm detector, nguồn, xác suất lớp, lý do loại.
+- **Kết quả:**
+  - Tab *Tổng quan* có caption (kèm nút sao chép), bối cảnh ảnh, và danh sách đối tượng, vùng chữ, dấu vết kèm thuộc tính.
+  - Tab *JSON* có hai chế độ: *Kết quả* (scene, các danh sách, caption) và *Toàn bộ* (cả response). Có nút sao chép; nút *Tải JSON* ở đầu trang tải file về.
+- **Lịch sử:**
+  - Mọi ảnh đã chạy nằm ở cột trái, có ảnh nhỏ, caption, số vật và thời gian chạy.
+  - Có thể tìm theo tên ảnh hoặc caption, và lọc theo trạng thái.
+  - Đường dẫn `#/job/<id>` mở lại đúng ảnh, kể cả sau khi tải lại trang.
+  - Nút *Xoá* xoá lượt chạy cùng thư mục lưu trữ của nó.
+- **GPU dùng chung:**
+  - Model nạp ở lượt đầu và giữ trên GPU giữa các lượt.
+  - Sau `--idle-unload` giây (mặc định 600) không có ảnh nào, server giải phóng model; đặt 0 để giữ model luôn.
+  - Khi một lượt bị lỗi hết bộ nhớ GPU, model cũng được giải phóng và lượt đó báo rõ lý do. Hãy chạy lại khi GPU rảnh.
+  - Không nên chạy demo cùng lúc với `scripts/run_field.py` trên một GPU 32 GB đang có tiến trình khác.
 
-Mỗi lượt là một archive `run_image` bình thường trong `outputs/web/<job>/run/` kèm `job.json`, nên lịch sử còn sau khi khởi động lại server. API có tại `/api/docs`.
+Mỗi lượt là một archive `run_image` bình thường trong `outputs/web/<job>/run/` kèm `job.json`, nên lịch sử còn sau khi khởi động lại server. API có tại `/api/docs`. Ảnh xem trước nằm ở `/api/jobs/<id>/image?size=thumb|large`.
 
 ## Xử lý ảnh
 

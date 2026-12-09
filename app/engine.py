@@ -88,3 +88,19 @@ class Engine:
     def close(self):
         self.detectors.shutdown()
         self.backend = None
+
+    def release(self):
+        """Close the models and hand their GPU memory back (after an out-of-memory
+        error, or when the server has been idle and the GPU is shared)."""
+        import gc
+
+        with self.lock:
+            self.close()
+            gc.collect()
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except ImportError:
+                pass
