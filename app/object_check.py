@@ -23,7 +23,12 @@ carton in a shop as an object on the road) pass the same kind of question, at
 `trace_min_p`, or with `trace_check: "choice"` one choice among the trace and the
 ordinary things it is mistaken for: the 4B model said "yes" to nearly every trace.
 An object on the road is not offered on an indoor photo; classes in `traces_off`
-are never offered.
+are never offered. Smoke, fire, stains and burn marks have lookalikes of their own
+(steam, lights, shadows and dirt).
+
+A text region is first asked whether it holds text at all (`text_check: "choice"`):
+"no_text" rejects it before its class is asked, unless its alternatives name
+non-text classes, which are then asked alone; "unclear" leaves it uncertain.
 """
 
 from app.geometry import class_of
@@ -50,6 +55,7 @@ SPECIAL_VI = {
     NOT_REAL: "người không có thật: hình vẽ, poster, hình trên màn hình, trong gương, "
     "tượng, ma-nơ-canh",
 }
+OWN_GROUP_ONLY = frozenset({"entrance"})
 PLACEMENT_GROUPS = frozenset(g for g, fields in GROUP_FIELDS.items() if "placement" in fields)
 
 
@@ -57,9 +63,13 @@ def candidate_classes(obj, max_classes=5, min_score=0.05):
     """The object's own class first, then its alternatives' classes, without repeats.
 
     A person is offered only to a person box: a bag's crop often shows its wearer. A
-    weapon-like class is offered only as the box's own class.
+    weapon-like class is offered only as the box's own class. A door, gate, window or
+    shutter is offered through an alternative only to a box of that group: field-20
+    turned "broken glass", "broken door" and "metal pipe" boxes into windows (6 of 34
+    windows were right).
     """
     own = class_of(obj["label"])
+    own_group = CLASS_GROUP[own] if own else None
     classes = [own] if own else []
     for alt in obj.get("alternatives") or []:
         if (alt.get("score") or 0) < min_score:
@@ -70,6 +80,7 @@ def candidate_classes(obj, max_classes=5, min_score=0.05):
             and cls not in classes
             and (cls != "person" or own == "person")
             and CLASS_GROUP[cls] != "weapon_like"
+            and (CLASS_GROUP[cls] not in OWN_GROUP_ONLY or own_group == CLASS_GROUP[cls])
         ):
             classes.append(cls)
         if len(classes) >= max_classes:
@@ -213,20 +224,35 @@ LOOKALIKES = {
 }
 
 
+# Lookalikes of one trace class only (field-20: cooking steam confirmed as smoke).
+CLASS_LOOKALIKES = {
+    "smoke": {"steam": "hơi nước, hơi nóng bốc lên từ nồi, bếp, đồ ăn, cốc nước"},
+    "fire": {"light": "ánh đèn, ánh nắng, đồ vật màu đỏ hay cam, hình ngọn lửa in trên vật"},
+    "stain": {"shadow_or_dirt": "bóng đổ, vết bẩn, vết ố, hoa văn hay màu sẵn có của bề mặt"},
+    "burn_mark": {"shadow_or_dirt": "bóng đổ, vết bẩn, vết ố, hoa văn hay màu sẵn có của bề mặt"},
+}
+
+
+def trace_options(cls):
+    """The lookalikes with the trace in the middle, so neither end favours it."""
+    plain = [*CLASS_LOOKALIKES.get(cls, {}), *LOOKALIKES]
+    middle = len(plain) // 2
+    return (*plain[:middle], cls, *plain[middle:])
+
+
 def choice_question(cls, options):
     lines = ["Vùng trong khung đỏ là gì? Chọn một:"]
+    shown = {**LOOKALIKES, **CLASS_LOOKALIKES.get(cls, {})}
     for option in options:
-        text = f"{CLASS_VI[cls]} ({EXAMPLES[cls]})" if option == cls else LOOKALIKES[option]
+        text = f"{CLASS_VI[cls]} ({EXAMPLES[cls]})" if option == cls else shown[option]
         lines.append(f"- {option}: {text}")
     lines.append('Trả lời bằng JSON {"answer": "..."}.')
     return "\n".join(lines)
 
 
 def confirm_trace_choice(backend, pictures, obj, cls, min_p, record=None):
-    """(status, reason, p) from one choice among the trace and its lookalikes; the
-    trace sits in the middle of the list, so neither end favours it."""
-    plain = list(LOOKALIKES)
-    options = (*plain[:2], cls, *plain[2:])
+    """(status, reason, p) from one choice among the trace and its lookalikes."""
+    options = trace_options(cls)
     answer = backend.write(
         [*pictures, choice_question(cls, options)],
         SYSTEM,
@@ -241,6 +267,44 @@ def confirm_trace_choice(backend, pictures, obj, cls, min_p, record=None):
         return "rejected", f"trace_{value}", p
     if p < min_p:
         return "uncertain", "trace_low", p
+    return "confirmed", "", p
+
+
+TEXT_OPTIONS = {
+    "no_text": "không có chữ hay số nào: chỉ là hình vẽ, hoa văn, logo không chữ, bề mặt "
+    "trơn, đồ vật, người",
+    "text": "có chữ, số hoặc ký tự viết (kể cả nhỏ, mờ, bị che một phần, chữ nước ngoài)",
+    "unclear": "không nhìn rõ",
+}
+
+
+def text_question():
+    lines = ["Trong khung đỏ có chữ hoặc số nhìn thấy được không? Chọn một:"]
+    lines += [f"- {k}: {v}" for k, v in TEXT_OPTIONS.items()]
+    lines.append('Trả lời bằng JSON {"answer": "..."}.')
+    return "\n".join(lines)
+
+
+def confirm_text(backend, pictures, obj, min_p, record=None):
+    """(status, reason, p) for a text region before its class is asked (field-20: Qwen
+    grounding found text on 63 boxes, 19 of them right; most had no text at all)."""
+    options = tuple(TEXT_OPTIONS)
+    answer = backend.write(
+        [*pictures, text_question()],
+        SYSTEM,
+        16,
+        template={"next_field": lambda chosen: None if chosen else ("answer", options)},
+    )
+    if record:
+        record({"kind": "text_check", "id": obj["id"], **answer})
+    field = (answer.get("fields") or {}).get("answer", {})
+    value, p = field.get("value", "unclear"), field.get("p", 0.0)
+    if value == "no_text":
+        return "rejected", "no_text", p
+    if value != "text":
+        return "uncertain", "text_unclear", p
+    if p < min_p:
+        return "uncertain", "text_low", p
     return "confirmed", "", p
 
 
@@ -266,26 +330,42 @@ def check_object(backend, views, obj, box, scene, config, record=None):
     enabled = bool(obj.get("attributes_enabled"))
     crop, crop_box = views.crop([(box, RED)])
     classes = [c for c in classes if in_scene(c, scene, config.get("traces_off", ()))]
-    if not classes:
+
+    def stopped(reason, check_p=None, status="rejected"):
         return {
-            "class": BACKGROUND,
-            "status": "rejected",
-            "reason": "not_in_scene",
+            "class": BACKGROUND if status == "rejected" else OTHER,
+            "status": status,
+            "reason": reason,
             "class_p": 0.0,
-            "check_p": None,
-            "candidates": [],
+            "check_p": None if check_p is None else round(check_p, 4),
+            "candidates": classes,
             "attributes": {},
             "confidence": {},
             "crop_box": crop_box,
             "crop": crop,
             "ms": 0,
         }
+
+    if not classes:
+        return stopped("not_in_scene")
     pictures = [
         "Ảnh toàn cảnh, vật cần xét nằm trong khung đỏ:",
         views.overview([(box, RED)]),
         "Phóng to vùng có khung đỏ:",
         crop,
     ]
+    text_p = None
+    if CLASS_GROUP[classes[0]] == "text_region" and config.get("text_check") == "choice":
+        verdict, why, text_p = confirm_text(
+            backend, pictures, obj, config.get("text_min_p", 0.5), record
+        )
+        if verdict != "confirmed":
+            # A text box whose alternatives name a thing (field-20: a plastic bag the
+            # detector called "text on clothing") is still asked about the thing.
+            things = [c for c in classes if CLASS_GROUP[c] != "text_region"]
+            if verdict == "uncertain" or not things:
+                return stopped(why, text_p, verdict)
+            classes = things
     answer = backend.write(
         [*pictures, question(classes, scene, enabled, obj.get("placement_hint"))],
         SYSTEM,
@@ -298,7 +378,7 @@ def check_object(backend, views, obj, box, scene, config, record=None):
     cls = fields.get("class", {}).get("value", OTHER)
     p = fields.get("class", {}).get("p", 0.0)
     status, reason = decide(cls, p, classes, config.get("class_min_p", 0.5))
-    check_p = None
+    check_p = text_p
     group = CLASS_GROUP.get(cls)
     if status != "rejected" and group == "trace" and config.get("trace_check") == "choice":
         verdict, why, check_p = confirm_trace_choice(

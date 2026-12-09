@@ -10,6 +10,12 @@ only (their labels mapped to v4 classes).
       --images eval-data/field-20/images --out eval-runs/answer-key-overlays
   python scripts/score_field.py score --key eval-data/field-20/answer-key.json \
       --results eval-runs/field-v4 --out eval-runs/field-v4/score.json
+  python scripts/score_field.py sweep --key eval-data/field-20/answer-key.json \
+      --results eval-runs/field-v4e --min-score 0,0.35,0.4,0.45 --min-class-p 0,0.9
+
+`sweep` scores a run again as if confirmed boxes under a detector score or class
+probability had been dropped; no model runs. Runs older than the detector score in
+their output read it from their archive (<results>/runs/<run id>/detection).
 
 `--results` is a folder of <image name>.json, each a pipeline result or a
 {"status": ..., "result": ...} response.
@@ -28,6 +34,25 @@ def load_result(path):
     if "result" in body and "status" in body:
         return body["result"] if body["status"] == "ok" else None
     return body
+
+
+def fill_scores(result, folder):
+    """Detector scores for results written before objects carried them."""
+    lists = [result.get(name, []) for name in field_v4.LISTS]
+    objects = [o for part in lists for o in part]
+    if all("score_source" in o for o in objects):
+        return result
+    run_id = (result.get("archive") or {}).get("run_id")
+    archive = Path(folder) / "runs" / str(run_id) / "detection" / "response.json"
+    found = {}
+    if run_id and archive.exists():
+        body = json.loads(archive.read_text(encoding="utf-8"))
+        found = {o["id"]: o for o in body.get("result", body).get("objects", [])}
+    for obj in objects:
+        row = found.get(obj["id"], {})
+        obj.setdefault("score", row.get("score"))
+        obj.setdefault("score_source", row.get("score_source"))
+    return result
 
 
 def results_in(folder):
@@ -168,6 +193,7 @@ def score_v4(args, key):
         if result is None:
             skipped[name] = "run failed"
             continue
+        result = fill_scores(result, args.results)
         row = field_v4.score_image(result, image, args.threshold)
         row["image"] = name
         rows.append(row)
@@ -194,6 +220,67 @@ def score_v4(args, key):
     return report
 
 
+def numbers(text):
+    return [float(v) for v in text.split(",") if v.strip()]
+
+
+def cmd_sweep(args):
+    key = field_v4.check_key(json.loads(Path(args.key).read_text(encoding="utf-8")))
+    results = results_in(args.results)
+    loaded = {}
+    for name, image in key["images"].items():
+        if image.get("reviewed") and name in results:
+            result = load_result(results[name])
+            if result is not None:
+                loaded[name] = (fill_scores(result, args.results), image)
+    qwen = args.qwen_score
+    print(f"{len(loaded)} images; a Qwen-only box counts as score {qwen}")
+    header = f"{'score>=':>8} {'owlv2>=':>8} {'class_p>=':>9}"
+    for list_name in field_v4.LISTS[:2]:
+        header += f"  {list_name:>22}"
+    print(header + "   (precision / recall / predicted)")
+    table = []
+    grid = [
+        (s, o, p)
+        for s in numbers(args.min_score)
+        for o in numbers(args.owlv2_min_score)
+        for p in numbers(args.min_class_p)
+    ]
+    for min_score, min_owl, min_p in grid:
+
+        def keep(pred, min_score=min_score, min_owl=min_owl, min_p=min_p):
+            score = pred.get("score")
+            if pred.get("source") == "qwen_grounding" or score is None:
+                score = qwen
+            elif pred.get("score_source") == "owlv2" and score < min_owl:
+                return False
+            return score >= min_score and pred["p"] >= min_p
+
+        rows = [
+            field_v4.score_image(result, image, args.threshold, keep)
+            for result, image in loaded.values()
+        ]
+        summary = field_v4.summarize(rows)
+        line = f"{min_score:>8.2f} {min_owl:>8.2f} {min_p:>9.2f}"
+        cells = {}
+        for list_name in field_v4.LISTS[:2]:
+            part = summary["lists"][list_name]
+            predicted = sum(part["outcomes"].values())
+            cells[list_name] = {
+                "precision": part["precision"],
+                "recall": part["recall"],
+                "predicted": predicted,
+            }
+            line += f"  {part['precision'] or 0:>8.3f} {part['recall'] or 0:>6.3f} {predicted:>5}"
+        print(line)
+        table.append(
+            {"min_score": min_score, "owlv2_min_score": min_owl, "min_class_p": min_p, **cells}
+        )
+    if args.out:
+        Path(args.out).write_text(json.dumps(table, indent=1), encoding="utf-8")
+    return table
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawTextHelpFormatter
@@ -218,6 +305,18 @@ def main():
     score.add_argument("--threshold", type=float, default=0.5)
     score.add_argument("--allow-draft", action="store_true", help="also score unreviewed images")
     score.set_defaults(run=cmd_score)
+    sweep = sub.add_parser("sweep", help="score a run again under stricter thresholds")
+    sweep.add_argument("--key", required=True)
+    sweep.add_argument("--results", required=True)
+    sweep.add_argument("--min-score", default="0", help="detector scores, comma-separated")
+    sweep.add_argument(
+        "--owlv2-min-score", default="0", help="scores of boxes only OWLv2 found, comma-separated"
+    )
+    sweep.add_argument("--min-class-p", default="0", help="class probabilities, comma-separated")
+    sweep.add_argument("--qwen-score", type=float, default=0.35, help="score of a Qwen-only box")
+    sweep.add_argument("--threshold", type=float, default=0.5)
+    sweep.add_argument("--out")
+    sweep.set_defaults(run=cmd_sweep)
     args = parser.parse_args()
     args.run(args)
 

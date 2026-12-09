@@ -242,6 +242,8 @@ def street_backend():
             "legibility": "clear",
             "placement": "in_hand",
         }
+        if field == "answer" and "text" in values:
+            return "text"
         if field == "class":
             if "thùng các tông" in prompt:
                 return "background"
@@ -290,13 +292,14 @@ def test_v4_run_writes_the_scene_json_and_a_checked_caption(tmp_path):
     assert statuses["person"] == "not_checked"  # the 12x30 px person is under min_side
     assert "dao" not in result["caption"] and result["caption_check"]["rewritten"]
     assert result["caption"] == "Một người áo khoác đen đi xe máy đỏ trên đường phố."
-    # the gate, Qwen grounding for text regions, 5 objects, the blade's yes/no,
-    # caption, rewrite
+    # the gate, Qwen grounding for text regions, 5 objects, the blade's yes/no, the
+    # plate's text check, caption, rewrite
     assert result["usage"] == {
         "gate": 1,
         "ground": 1,
         "object": 5,
         "weapon_check": 1,
+        "text_check": 1,
         "caption": 1,
         "rewrite": 1,
     }
@@ -456,9 +459,10 @@ def test_the_choice_trace_check_lists_lookalikes_around_the_trace(answer, status
     def answers(prompt, field, values):
         if field == "answer":
             assert values == (
+                "shadow_or_dirt",
                 "plain_surface",
-                "ordinary_object",
                 "stain",
+                "ordinary_object",
                 "person_or_vehicle",
                 "unclear",
             )
@@ -492,3 +496,73 @@ def test_traces_off_are_never_offered_and_are_validated():
     )
     assert (verdict["status"], verdict["reason"]) == ("rejected", "not_in_scene")
     assert backend.calls == []
+
+
+def test_steam_is_a_lookalike_of_smoke_only():
+    assert "steam" in object_check.trace_options("smoke")
+    assert "steam" not in object_check.trace_options("stain")
+    question = object_check.choice_question("smoke", object_check.trace_options("smoke"))
+    assert "hơi nước" in question and "mặt đường" in question
+
+
+def test_an_entrance_class_comes_through_an_alternative_only_to_an_entrance_box():
+    glass = {
+        "label": "broken glass",
+        "alternatives": [{"label": "window", "score": 0.4}, {"label": "phone", "score": 0.3}],
+    }
+    assert object_check.candidate_classes(glass) == ["broken_glass", "phone"]
+    door = {"label": "door", "alternatives": [{"label": "window", "score": 0.4}]}
+    assert object_check.candidate_classes(door) == ["door", "window"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "status", "reason", "questions"),
+    [
+        ("no_text", "rejected", "no_text", 1),
+        ("unclear", "uncertain", "text_unclear", 1),
+        ("text", "confirmed", "", 2),
+    ],
+)
+def test_a_text_region_is_first_asked_whether_it_holds_text(answer, status, reason, questions):
+    from app.views import Views
+
+    def answers(prompt, field, values):
+        return {"answer": answer, "legibility": "clear"}.get(field)
+
+    backend = EnumBackend(answers)
+    config = resolve("v4", {})["caption"]
+    views = Views(Image.new("RGB", (200, 100), "gray"), config)
+    sign = {"id": "t", "label": "sign", "alternatives": [], "attributes_enabled": True}
+    verdict = object_check.check_object(
+        backend, views, sign, [50, 20, 120, 60], {"infrared": "no"}, config
+    )
+    assert (verdict["status"], verdict["reason"]) == (status, reason)
+    assert len(backend.calls) == questions
+    assert "chữ hoặc số" in backend.calls[0][1]
+    off = EnumBackend(answers)
+    config = resolve("v4", {"text_check": "off"})["caption"]
+    object_check.check_object(off, views, sign, [50, 20, 120, 60], {"infrared": "no"}, config)
+    assert len(off.calls) == 1 and "chữ hoặc số" not in off.calls[0][1]
+
+
+def test_a_text_box_without_text_is_still_asked_about_its_other_classes():
+    from app.views import Views
+
+    def answers(prompt, field, values):
+        return {"answer": "no_text", "class": "plastic_bag"}.get(field)
+
+    backend = EnumBackend(answers)
+    config = resolve("v4", {})["caption"]
+    views = Views(Image.new("RGB", (200, 100), "gray"), config)
+    bag = {
+        "id": "t",
+        "label": "text on clothing",
+        "alternatives": [{"label": "plastic bag", "score": 0.3}],
+        "attributes_enabled": False,
+    }
+    verdict = object_check.check_object(
+        backend, views, bag, [50, 20, 120, 60], {"infrared": "no"}, config
+    )
+    assert verdict["candidates"] == ["plastic_bag"]
+    assert (verdict["class"], verdict["status"]) == ("plastic_bag", "confirmed")
+    assert "clothing_text" not in backend.calls[-1][1]

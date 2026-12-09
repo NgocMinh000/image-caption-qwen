@@ -24,6 +24,7 @@ v4 (default; docs/plans/v4-plan.md, docs/plans/scope-v4.md)
   `weapon_min_p`; every trace passes one choice at `trace_min_p` among itself,
   a plain surface, an ordinary object, a person or vehicle and "unclear"
   (`trace_check`), and an object on the road is not offered on an indoor photo.
+  A text region is first asked whether it holds any text at all (`text_check`).
   app/schema.py validates every object. The caption is written from the JSON and
   checked against it by code (app/caption_v4.py). Decoding is greedy and
   non-thinking, with Chinese/Japanese/Korean tokens blocked.
@@ -105,6 +106,9 @@ PROFILES = {
             # things it is mistaken for, or "yes_no" (field-20 comparison, v4-plan.md).
             "trace_check": "choice",
             "traces_off": [],  # trace classes not reported at all
+            # A text region first passes "is there text?" ("choice"), or not ("off").
+            "text_check": "choice",
+            "text_min_p": 0.5,
             "object_tokens": 160,
             "duplicate_iou": 0.5,
             "duplicate_contain": 0.8,
@@ -126,10 +130,18 @@ OVERRIDES = {
     "class_min_p": ("caption", None, 0.05, 0.95),
     "weapon_min_p": ("caption", None, 0.05, 0.99),
     "trace_min_p": ("caption", None, 0.05, 0.99),
+    "text_min_p": ("caption", None, 0.05, 0.99),
 }
-FLOAT_OVERRIDES = {"class_min_p", "weapon_min_p", "trace_min_p"}
+FLOAT_OVERRIDES = {"class_min_p", "weapon_min_p", "trace_min_p", "text_min_p"}
 # Overrides that are not numbers: key -> (section, check(value) -> value).
 TRACE_CHECKS = ("yes_no", "choice")
+TEXT_CHECKS = ("choice", "off")
+
+
+def _text_check(value):
+    if value not in TEXT_CHECKS:
+        raise ValueError(f"text_check must be one of {', '.join(TEXT_CHECKS)}")
+    return value
 
 
 def _trace_check(value):
@@ -149,7 +161,11 @@ def _traces_off(value):
     return names
 
 
-TEXT_OVERRIDES = {"trace_check": ("caption", _trace_check), "traces_off": ("caption", _traces_off)}
+TEXT_OVERRIDES = {
+    "trace_check": ("caption", _trace_check),
+    "traces_off": ("caption", _traces_off),
+    "text_check": ("caption", _text_check),
+}
 
 
 def resolve(name=DEFAULT_PROFILE, overrides=None):

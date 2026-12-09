@@ -91,6 +91,7 @@ def base_object(row):
         "alternatives": row.get("alternatives", []),
         "source": row.get("source", "detector"),
         "score": row.get("score"),
+        "score_source": row.get("score_source"),
     }
 
 
@@ -246,6 +247,8 @@ OUTPUT_KEYS = (
     "attributes_vi",
     "detector_class",
     "label",
+    "score",
+    "score_source",
     "class_p",
     "verification",
 )
@@ -275,6 +278,7 @@ def candidate_list(objects, merged, boxes, skipped):
                     "class": obj["class"],
                     "bbox": [round(v, 1) for v in boxes[obj["id"]]],
                     "source": obj["source"],
+                    "score": obj.get("score"),
                     "reason": obj["verification"]["reason"],
                     "duplicate_of": obj.get("duplicate_of"),
                 }
@@ -291,6 +295,7 @@ def candidate_list(objects, merged, boxes, skipped):
                 "detector_class": class_of(row["label"]),
                 "bbox": [round(v, 1) for v in row["bbox_2d"]],
                 "source": row.get("source", "detector"),
+                "score": row.get("score"),
                 "reason": reasons.get(row["id"], {}).get("reason", "outside_catalog"),
             }
         )

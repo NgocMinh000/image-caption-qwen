@@ -126,6 +126,10 @@ def predictions(result):
                         "status": obj["status"],
                         "p": obj.get("class_p") or 0.0,
                         "attributes": flat(obj.get("attributes")),
+                        "source": obj.get("source", "detector"),
+                        "label": obj.get("label"),
+                        "score": obj.get("score"),
+                        "score_source": obj.get("score_source"),
                     }
                 )
         return out
@@ -196,12 +200,25 @@ def attribute_rows(pred, truth):
     ]
 
 
-def score_image(result, image, threshold=0.5):
+def why_missed(truth, result, preds, threshold):
+    """What became of a truth no confirmed prediction found: the best-overlapping box
+    the pipeline had (an uncertain object, a rejected or unchecked candidate)."""
+    boxes = [(p["bbox"], f"uncertain:{p['class']}") for p in preds if p["status"] == "uncertain"]
+    for c in result.get("candidates", []):
+        boxes.append((c["bbox"], f"{c['status']}:{c.get('reason') or c.get('class')}"))
+    best = max(((iou(b, truth["bbox"]), why) for b, why in boxes), default=(0.0, None))
+    return best[1] if best[0] >= threshold else "not_detected"
+
+
+def score_image(result, image, threshold=0.5, keep=None):
+    """`keep(prediction)`: a filter on confirmed predictions, for threshold sweeps."""
     preds = predictions(result)
     row = {"lists": {}, "attributes": [], "scene": []}
     for list_name in LISTS:
         truths = image.get(list_name, [])
-        confirmed = [p for p in preds[list_name] if p["status"] == "confirmed"]
+        confirmed = [
+            p for p in preds[list_name] if p["status"] == "confirmed" and (keep is None or keep(p))
+        ]
         uncertain = [p for p in preds[list_name] if p["status"] == "uncertain"]
         outcomes = match(confirmed, truths, threshold)
         by_id = {t["id"]: t for t in truths}
@@ -209,7 +226,14 @@ def score_image(result, image, threshold=0.5):
         countable = [t for t in truths if not t.get("crowd")]
         row["lists"][list_name] = {
             "predictions": [
-                {"id": p["id"], "class": p["class"], **o}
+                {
+                    "id": p["id"],
+                    "class": p["class"],
+                    "source": p.get("source"),
+                    "label": p.get("label"),
+                    "truth_class": by_id[o["truth"]]["class"] if o["truth"] else None,
+                    **o,
+                }
                 for p, o in zip(confirmed, outcomes, strict=True)
             ],
             "uncertain": [
@@ -218,7 +242,13 @@ def score_image(result, image, threshold=0.5):
             ],
             "truths": len(countable),
             "missed": [
-                {"id": t["id"], "class": t["class"]} for t in countable if t["id"] not in found
+                {
+                    "id": t["id"],
+                    "class": t["class"],
+                    "why": why_missed(t, result, preds[list_name], threshold),
+                }
+                for t in countable
+                if t["id"] not in found
             ],
         }
         for pred, outcome in zip(confirmed, outcomes, strict=True):
@@ -260,6 +290,14 @@ def value_table(entries):
     return dict(sorted(table.items()))
 
 
+def counted(keys):
+    """{key: n}, most frequent first."""
+    counts = {}
+    for key in keys:
+        counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
 def summarize(rows):
     summary = {"images": len(rows), "lists": {}}
     for list_name in LISTS:
@@ -280,11 +318,31 @@ def summarize(rows):
             ]:
                 per_class[cls]["truths"] += 1
         judged = sum(n for k, n in outcomes.items() if k != "ignored")
+        preds = [p for row in rows for p in row["lists"][list_name]["predictions"]]
+        by_source = {}
+        for p in preds:
+            if p["outcome"] == "ignored":
+                continue
+            cell = by_source.setdefault(p.get("source") or "?", {"predicted": 0, "correct": 0})
+            cell["predicted"] += 1
+            cell["correct"] += p["outcome"] == "correct"
+        for cell in by_source.values():
+            cell["precision"] = ratio(cell["correct"], cell["predicted"])
+        wrong = [p for p in preds if p["outcome"] not in ("correct", "ignored")]
+        missed = [m for row in rows for m in row["lists"][list_name]["missed"]]
         summary["lists"][list_name] = {
             "outcomes": outcomes,
             "precision": ratio(outcomes.get("correct", 0), judged),
             "recall": ratio(found, truths),
             "truths": truths,
+            "by_source": dict(sorted(by_source.items())),
+            "wrong_by_label": counted(f"{p['class']} <- {p.get('label')}" for p in wrong),
+            "confusion": counted(
+                f"{p['truth_class']} -> {p['class']}"
+                for p in wrong
+                if p["outcome"] in ("wrong_class", "wrong_group")
+            ),
+            "missed_why": counted(f"{m['class']}: {m.get('why')}" for m in missed),
             "per_class": {
                 c: {
                     **cell,

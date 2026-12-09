@@ -102,6 +102,26 @@ def test_corrections_show_up_as_wrong_classes_attributes_and_misses(run):
     }
     assert summary["scene"]["lighting"]["accuracy"] == 0.0
     assert summary["caption_false"] == 1
+    assert objects["confusion"] == {"stick_like -> blade_like": 1}
+    assert objects["wrong_by_label"] == {"blade_like <- machete": 1}
+    assert objects["missed_why"] == {"backpack: not_detected": 1, "stick_like: not_detected": 1}
+    assert objects["by_source"]["detector"]["predicted"] == 3
+
+
+def test_a_miss_names_what_the_pipeline_did_with_the_box(run):
+    entry = reviewed(field_v4.draft(run, "run.json", "street.png"))
+    rejected = next(c for c in run["candidates"] if c["status"] == "rejected")
+    entry["objects"].append({"id": "g9", "class": "carton_box", "bbox": rejected["bbox"]})
+    row = field_v4.score_image(run, entry)
+    missed = row["lists"]["objects"]["missed"]
+    assert missed == [{"id": "g9", "class": "carton_box", "why": "rejected:background"}]
+
+
+def test_a_keep_filter_drops_confirmed_predictions(run):
+    entry = reviewed(field_v4.draft(run, "run.json", "street.png"))
+    row = field_v4.score_image(run, entry, keep=lambda p: p["class"] != "person")
+    objects = field_v4.summarize([row])["lists"]["objects"]
+    assert objects["precision"] == 1.0 and objects["recall"] == 0.6667
 
 
 def test_v3_results_score_on_detection_by_mapped_class():
