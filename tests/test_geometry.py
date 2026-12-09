@@ -245,7 +245,6 @@ def test_cctv_detector_plan_leaves_out_close_up_traces():
         "shattered glass",
         "broken door",
         "stain",
-        "puddle",
     }
 
 

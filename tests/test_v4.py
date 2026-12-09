@@ -421,7 +421,7 @@ def test_traces_pass_a_yes_no_question_and_no_road_objects_indoors():
         return {"class": "stain", "answer": "no"}.get(field)
 
     backend = EnumBackend(answers)
-    config = resolve("v4")["caption"]
+    config = resolve("v4", {"trace_check": "yes_no"})["caption"]
     views = Views(Image.new("RGB", (200, 100), "gray"), config)
     stain = {"id": "s", "label": "stain", "alternatives": [], "attributes_enabled": False}
     verdict = object_check.check_object(
@@ -430,7 +430,7 @@ def test_traces_pass_a_yes_no_question_and_no_road_objects_indoors():
     assert (verdict["status"], verdict["reason"]) == ("rejected", "trace_not_confirmed")
     assert "vũng nước mưa" in backend.calls[-1][1]
 
-    road = {"id": "r", "label": "debris on road", "alternatives": [], "attributes_enabled": False}
+    road = {"id": "r", "label": "fallen object", "alternatives": [], "attributes_enabled": False}
     calls = len(backend.calls)
     indoor = {"infrared": "no", "indoor_outdoor": "indoor"}
     verdict = object_check.check_object(backend, views, road, [50, 20, 120, 60], indoor, config)

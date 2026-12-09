@@ -71,7 +71,7 @@ GROUNDING_GROUPS = {
         "broken door": "damaged_door",
         "damaged car": "damaged_vehicle",
         "overturned car": "overturned_vehicle",
-        "debris on road": "object_on_road",
+        "fallen object": "object_on_road",
         "stain": "stain",
     },
     "entrance": {

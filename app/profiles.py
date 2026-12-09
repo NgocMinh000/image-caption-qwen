@@ -21,11 +21,12 @@ v4 (default; docs/plans/v4-plan.md, docs/plans/scope-v4.md)
   background and other, then the class's attributes; the class probability decides
   confirmed / uncertain / rejected. A weapon-like class is offered only to a box
   the detector named as one, and must then pass a yes/no question at
-  `weapon_min_p`; every trace passes one at `trace_min_p`, and an object on the
-  road is not offered on an indoor photo. app/schema.py validates every object. The
-  caption is written from the JSON and checked against it by code
-  (app/caption_v4.py). Decoding is greedy and non-thinking, with Chinese/Japanese/
-  Korean tokens blocked.
+  `weapon_min_p`; every trace passes one choice at `trace_min_p` among itself,
+  a plain surface, an ordinary object, a person or vehicle and "unclear"
+  (`trace_check`), and an object on the road is not offered on an indoor photo.
+  app/schema.py validates every object. The caption is written from the JSON and
+  checked against it by code (app/caption_v4.py). Decoding is greedy and
+  non-thinking, with Chinese/Japanese/Korean tokens blocked.
 
 Detector choice
   `detection.grounding` names the checkpoint behind the text-prompted branch
@@ -100,9 +101,9 @@ PROFILES = {
             "class_min_p": 0.5,
             "weapon_min_p": 0.8,  # the yes/no check every weapon-like object must pass
             "trace_min_p": 0.8,  # and every trace
-            # How a trace is checked: "yes_no", or "choice" among the trace and the
-            # ordinary things it is mistaken for (field-20 comparison, v4-plan.md).
-            "trace_check": "yes_no",
+            # How a trace is checked: "choice" among the trace and the ordinary
+            # things it is mistaken for, or "yes_no" (field-20 comparison, v4-plan.md).
+            "trace_check": "choice",
             "traces_off": [],  # trace classes not reported at all
             "object_tokens": 160,
             "duplicate_iou": 0.5,

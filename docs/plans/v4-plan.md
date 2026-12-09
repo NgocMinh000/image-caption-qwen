@@ -274,3 +274,16 @@ Cả hai lượt đã bỏ giới tính, tuổi (scope sửa 09/12/2026): từ c
 - choice loại phần lớn box bằng "mặt đường, sàn, tường bình thường". Còn sai: xe đỗ bình thường thành `damaged_vehicle`, vũng nước phản chiếu thành `stain`, mép vỉa hè ướt thành `broken_glass`, một mảng tóc thành `burn_mark`.
 - off: box "sack", "puddle" chuyển sang lớp dấu vết khác (`burn_mark`) và vẫn qua câu có/không.
 - Phần lớn đề xuất sai đến từ nhãn detector "puddle", "debris on road", "debris stain".
+
+### field-20, mặc định mới (09/12/2026, `field-v4e`)
+
+`trace_check` mặc định là `choice`; bỏ nhãn detector "puddle", "debris on road".
+
+| | Lượt đầu `field-v4` | `field-v4e` |
+|---|---|---|
+| Thời gian TB / trung vị / chậm nhất | 61,8 / 64,4 / 100 s | 48,6 / 47,2 / 76,3 s |
+| Vũ khí confirmed / uncertain | 23 / 3 | 7 / 13 |
+| Dấu vết confirmed / uncertain | 22 / 15 | 4 / 3 |
+| Từ chỉ giới tính, tuổi trong caption | 33 | 0 |
+
+4 dấu vết confirmed, xem crop: khói (đúng), mảng đường ướt có lá rác thành `stain` (lưng chừng), xe đỗ bình thường thành `damaged_vehicle` (sai), mảng tóc thành `burn_mark` (sai, nhãn detector "burn mark").

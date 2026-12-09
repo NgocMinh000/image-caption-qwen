@@ -113,10 +113,8 @@ CATALOG = {
         "crashed car": "damaged_vehicle",
         "overturned car": "overturned_vehicle",
         "overturned motorcycle": "overturned_vehicle",
-        "debris on road": "object_on_road",
         "fallen object": "object_on_road",
         "stain": "stain",
-        "puddle": "stain",
     },
     "text_region": {
         "license plate": "license_plate",
@@ -264,10 +262,8 @@ LABEL_VI = {
     "crashed car": "xe bị đâm",
     "overturned car": "ô tô bị lật",
     "overturned motorcycle": "xe máy bị đổ",
-    "debris on road": "mảnh vỡ trên đường",
     "fallen object": "vật rơi",
     "stain": "vết loang",
-    "puddle": "vũng nước",
     # text_region
     "license plate": "biển số",
     "number plate": "biển kiểm soát",
