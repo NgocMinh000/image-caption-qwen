@@ -62,33 +62,90 @@ def cmd_draft(args):
     print(f"added {len(added)} draft images: {', '.join(added) or '-'}")
 
 
+COLOURS = {"objects": "#ff3030", "text_regions": "#ffd600", "traces": "#ff9100"}
+
+
+def short_attributes(obj):
+    """'jacket/black, long_pants/blue, helmet' for the review panel."""
+    parts = []
+    for field, value in (obj.get("attributes") or {}).items():
+        if isinstance(value, dict):
+            parts.append("/".join(str(v) for v in value.values() if v))
+        elif value not in (None, "unknown"):
+            parts.append(f"{field}={value}")
+    if obj.get("legibility"):
+        parts.append(f"legibility={obj['legibility']}")
+    return ", ".join(parts)
+
+
+def wrap(draw, text, font, width):
+    """Lines of `text` no wider than `width` pixels, split at spaces."""
+    lines, line = [], ""
+    for word in text.split(" "):
+        candidate = f"{line} {word}".strip()
+        if line and draw.textlength(candidate, font=font) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = candidate
+    return [*lines, line] if line else lines
+
+
 def cmd_draw(args):
-    from PIL import Image, ImageDraw, ImageOps
+    """Each photo with the key's boxes, and beside it a panel listing every entry
+    (id, class, attributes) so the JSON can be corrected while looking at both."""
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
 
     raw = json.loads(Path(args.key).read_text(encoding="utf-8"))
     key = field_v4.check_key(raw)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    font = ImageFont.load_default(size=18)
+    small = ImageFont.load_default(size=15)
     for name, image in key["images"].items():
         source = Path(args.images) / image["file"]
         if not source.exists():
             print(f"{name}: missing {source}", file=sys.stderr)
             continue
-        with Image.open(source) as raw:
-            picture = ImageOps.exif_transpose(raw).convert("RGB")
+        with Image.open(source) as opened:
+            picture = ImageOps.exif_transpose(opened).convert("RGB")
         scale = min(1.0, args.width / picture.width)
         picture = picture.resize((round(picture.width * scale), round(picture.height * scale)))
-        draw = ImageDraw.Draw(picture)
-        colours = {"objects": "#ff3030", "text_regions": "#ffd600", "traces": "#ff9100"}
-        for list_name, colour in colours.items():
-            for obj in image.get(list_name, []):
-                box = [v * scale for v in obj["bbox"]]
-                shown = "#888888" if obj.get("crowd") else colour
-                draw.rectangle(box, outline=shown, width=3)
-                draw.text((box[0] + 3, box[1] + 2), f"{obj['id']} {obj['class']}", fill=shown)
+        rows = [(list_name, obj) for list_name in COLOURS for obj in image.get(list_name, [])]
+        panel_height = 80 + 46 * (len(rows) + 4)
+        canvas = Image.new(
+            "RGB", (picture.width + args.panel, max(picture.height, panel_height)), "white"
+        )
+        canvas.paste(picture, (0, 0))
+        draw = ImageDraw.Draw(canvas)
+        for list_name, obj in rows:
+            box = [v * scale for v in obj["bbox"]]
+            shown = "#888888" if obj.get("crowd") else COLOURS[list_name]
+            draw.rectangle(box, outline=shown, width=3)
+            tag = obj["id"]
+            left, top, right, bottom = draw.textbbox((box[0], box[1]), tag, font=font)
+            draw.rectangle((left - 2, top - 2, right + 2, bottom + 2), fill=shown)
+            draw.text((box[0], box[1]), tag, fill="black", font=font)
+        x, y = picture.width + 12, 10
         state = "reviewed" if image.get("reviewed") else "DRAFT"
-        draw.text((6, 6), f"{name} [{state}]", fill="#ffff00")
-        picture.save(out / f"{name}.jpg", quality=90)
+        draw.text((x, y), f"{name} [{state}]", fill="black", font=font)
+        y += 28
+        scene = image.get("scene") or {}
+        line = ", ".join(f"{k}={v}" for k, v in scene.items())
+        for part in wrap(draw, line, small, args.panel - 24):
+            draw.text((x, y), part, fill="#444444", font=small)
+            y += 20
+        y += 8
+        for list_name, obj in rows:
+            text = f"{obj['id']}  {obj['class']}"
+            extra = short_attributes(obj)
+            draw.rectangle((x, y + 3, x + 12, y + 15), fill=COLOURS[list_name])
+            full = text + (f"  ({extra})" if extra else "")
+            for part in wrap(draw, full, small, args.panel - 40):
+                draw.text((x + 18, y), part, fill="black", font=small)
+                y += 20
+            y += 4
+        canvas.save(out / f"{name}.jpg", quality=90)
     print(f"wrote {out}")
 
 
@@ -152,6 +209,7 @@ def main():
     draw.add_argument("--images", required=True)
     draw.add_argument("--out", required=True)
     draw.add_argument("--width", type=int, default=1400)
+    draw.add_argument("--panel", type=int, default=620, help="width of the list beside the photo")
     draw.set_defaults(run=cmd_draw)
     score = sub.add_parser("score", help="score a folder of results against the key")
     score.add_argument("--key", required=True)
