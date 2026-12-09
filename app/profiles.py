@@ -100,6 +100,10 @@ PROFILES = {
             "class_min_p": 0.5,
             "weapon_min_p": 0.8,  # the yes/no check every weapon-like object must pass
             "trace_min_p": 0.8,  # and every trace
+            # How a trace is checked: "yes_no", or "choice" among the trace and the
+            # ordinary things it is mistaken for (field-20 comparison, v4-plan.md).
+            "trace_check": "yes_no",
+            "traces_off": [],  # trace classes not reported at all
             "object_tokens": 160,
             "duplicate_iou": 0.5,
             "duplicate_contain": 0.8,
@@ -123,6 +127,28 @@ OVERRIDES = {
     "trace_min_p": ("caption", None, 0.05, 0.99),
 }
 FLOAT_OVERRIDES = {"class_min_p", "weapon_min_p", "trace_min_p"}
+# Overrides that are not numbers: key -> (section, check(value) -> value).
+TRACE_CHECKS = ("yes_no", "choice")
+
+
+def _trace_check(value):
+    if value not in TRACE_CHECKS:
+        raise ValueError(f"trace_check must be one of {', '.join(TRACE_CHECKS)}")
+    return value
+
+
+def _traces_off(value):
+    from app.schema import GROUP_CLASSES
+
+    names = [v.strip() for v in value.split(",")] if isinstance(value, str) else list(value)
+    names = [n for n in names if n]
+    wrong = [n for n in names if n not in GROUP_CLASSES["trace"]]
+    if wrong:
+        raise ValueError(f"traces_off: not trace classes: {', '.join(wrong)}")
+    return names
+
+
+TEXT_OVERRIDES = {"trace_check": ("caption", _trace_check), "traces_off": ("caption", _traces_off)}
 
 
 def resolve(name=DEFAULT_PROFILE, overrides=None):
@@ -144,6 +170,10 @@ def resolve(name=DEFAULT_PROFILE, overrides=None):
             preset = copy.deepcopy(MODELS[value].get("detection", {}))
             profile["detection"]["thresholds"].update(preset.pop("thresholds", {}))
             profile["detection"].update(preset)
+            continue
+        if key in TEXT_OVERRIDES:
+            section, check = TEXT_OVERRIDES[key]
+            profile[section][key] = check(value)
             continue
         if key not in OVERRIDES:
             raise ValueError(f"Unknown override: {key}")

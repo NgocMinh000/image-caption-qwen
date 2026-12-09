@@ -444,3 +444,51 @@ def test_gender_and_age_words_are_problems():
     assert "gender_age" not in kinds("Một người đứng ở phía nam con phố.")
     lines, _ = caption_v4.facts(SCENE, OBJECTS, TEXTS, TRACES)
     assert not any("giới tính" in line or "tuổi" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("answer", "status", "reason"),
+    [("stain", "confirmed", ""), ("plain_surface", "rejected", "trace_plain_surface")],
+)
+def test_the_choice_trace_check_lists_lookalikes_around_the_trace(answer, status, reason):
+    from app.views import Views
+
+    def answers(prompt, field, values):
+        if field == "answer":
+            assert values == (
+                "plain_surface",
+                "ordinary_object",
+                "stain",
+                "person_or_vehicle",
+                "unclear",
+            )
+        return {"class": "stain", "answer": answer}.get(field)
+
+    backend = EnumBackend(answers)
+    config = resolve("v4", {"trace_check": "choice"})["caption"]
+    views = Views(Image.new("RGB", (200, 100), "gray"), config)
+    stain = {"id": "s", "label": "stain", "alternatives": [], "attributes_enabled": False}
+    verdict = object_check.check_object(
+        backend, views, stain, [50, 20, 120, 60], {"infrared": "no"}, config
+    )
+    assert (verdict["status"], verdict["reason"]) == (status, reason)
+    assert "mặt đường, vỉa hè" in backend.calls[-1][1]
+
+
+def test_traces_off_are_never_offered_and_are_validated():
+    from app.views import Views
+
+    config = resolve("v4", {"traces_off": "stain,object_on_road"})["caption"]
+    assert config["traces_off"] == ["stain", "object_on_road"]
+    with pytest.raises(ValueError, match="not trace classes"):
+        resolve("v4", {"traces_off": "stain,car"})
+    with pytest.raises(ValueError, match="trace_check"):
+        resolve("v4", {"trace_check": "maybe"})
+    backend = EnumBackend()
+    views = Views(Image.new("RGB", (200, 100), "gray"), config)
+    stain = {"id": "s", "label": "stain", "alternatives": [], "attributes_enabled": False}
+    verdict = object_check.check_object(
+        backend, views, stain, [50, 20, 120, 60], {"infrared": "no"}, config
+    )
+    assert (verdict["status"], verdict["reason"]) == ("rejected", "not_in_scene")
+    assert backend.calls == []

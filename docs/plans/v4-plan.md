@@ -261,3 +261,16 @@ Còn lại: 7 vũ khí confirmed đều là vật dài thật (gậy bóng chày
 Mọi dấu vết qua một câu có/không (`trace_min_p` 0,8); `object_on_road` không hỏi trên ảnh trong nhà. Thời gian không đổi (49,6 s trung bình). Dấu vết confirmed 21 → 15, uncertain 0 → 3; thùng các-tông trong tiệm cắt tóc đã hết.
 
 Nhưng đọc crop của 11 dấu vết còn confirmed thì gần như tất cả sai: ghế chờ có người ngồi thành `object_on_road`, mặt đường và vỉa hè trống thành `stain`, lưỡi cuốc thành `object_on_road`, tấm gỗ thành `stain`. Model trả "yes" ở p 0,83–0,99, nên câu có/không với 4B nghiêng hẳn về "yes" cho dấu vết, và nâng ngưỡng không cứu được.
+
+### field-20, hai cách xử lý dấu vết (09/12/2026)
+
+Cả hai lượt đã bỏ giới tính, tuổi (scope sửa 09/12/2026): từ chỉ giới tính, tuổi trong caption 24 → 0. Thời gian không đổi (~49,5 s).
+
+| | `field-v4c` (có/không) | `field-v4d-choice` (`trace_check=choice`) | `field-v4d-off` (`traces_off=stain,object_on_road`) |
+|---|---|---|---|
+| Dấu vết confirmed / uncertain | 15 / 3 | 6 / 0 | 4 / 4 |
+| Đúng khi xem crop | ~0 | 1 (khói), 1 lưng chừng (lá rác trên đường) | 1 (khói) |
+
+- choice loại phần lớn box bằng "mặt đường, sàn, tường bình thường". Còn sai: xe đỗ bình thường thành `damaged_vehicle`, vũng nước phản chiếu thành `stain`, mép vỉa hè ướt thành `broken_glass`, một mảng tóc thành `burn_mark`.
+- off: box "sack", "puddle" chuyển sang lớp dấu vết khác (`burn_mark`) và vẫn qua câu có/không.
+- Phần lớn đề xuất sai đến từ nhãn detector "puddle", "debris on road", "debris stain".

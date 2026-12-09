@@ -210,6 +210,13 @@ def main():
         choices=GROUNDING_MODELS,
         help="Grounding checkpoint for the text-prompted branch (default: the profile's)",
     )
+    parser.add_argument(
+        "--set",
+        action="append",
+        type=lambda text: tuple(text.split("=", 1)) if "=" in text else (text, ""),
+        metavar="KEY=VALUE",
+        help="a profile override (app/profiles.py OVERRIDES), e.g. trace_check=choice",
+    )
     args = parser.parse_args()
     result = run_image(
         args.image,
@@ -218,6 +225,6 @@ def main():
         detection_path=args.detection,
         detect_only=args.operation == "detect",
         profile=args.profile,
-        overrides={"detector": args.detector},
+        overrides={"detector": args.detector, **dict(args.set or [])},
     )
     print(json.dumps(result, ensure_ascii=False))

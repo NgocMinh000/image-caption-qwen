@@ -52,12 +52,15 @@ def caption_one(image, args, runs):
     ]
     if args.detector:
         command += ["--detector", args.detector]
+    for item in args.set or []:
+        command += ["--set", item]
     started = time.perf_counter()
     done = subprocess.run(command, capture_output=True, text=True, check=False)
     row = {
         "image": image.name,
         "profile": args.profile,
         "detector": args.detector,
+        "set": args.set,
         "exit": done.returncode,
         "wall_s": round(time.perf_counter() - started, 1),
         "error": None,
@@ -84,6 +87,7 @@ def main():
     parser.add_argument("--profile", choices=sorted(PROFILES), default=DEFAULT_PROFILE)
     parser.add_argument("--detector", choices=GROUNDING_MODELS, help="grounding checkpoint")
     parser.add_argument("--only", nargs="*", help="image names without extension")
+    parser.add_argument("--set", action="append", metavar="KEY=VALUE", help="profile override")
     args = parser.parse_args()
     runs = args.output / "runs"
     runs.mkdir(parents=True, exist_ok=True)

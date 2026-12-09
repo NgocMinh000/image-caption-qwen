@@ -20,7 +20,10 @@ uncertain.
 
 Traces (field-20: sacks, fallen objects and rain puddles confirmed as stains, a
 carton in a shop as an object on the road) pass the same kind of question, at
-`trace_min_p`. An object on the road is not offered on an indoor photo.
+`trace_min_p`, or with `trace_check: "choice"` one choice among the trace and the
+ordinary things it is mistaken for: the 4B model said "yes" to nearly every trace.
+An object on the road is not offered on an indoor photo; classes in `traces_off`
+are never offered.
 """
 
 from app.geometry import class_of
@@ -202,7 +205,48 @@ def confirm(backend, pictures, obj, cls, min_p, record=None):
     return "confirmed", "", p
 
 
-def in_scene(cls, scene):
+LOOKALIKES = {
+    "plain_surface": "mặt đường, vỉa hè, sàn, tường hay đất bình thường",
+    "ordinary_object": "một đồ vật bình thường còn nguyên (bao, túi, thùng, dụng cụ, đồ đạc)",
+    "person_or_vehicle": "người, xe, hoặc một phần của chúng",
+    "unclear": "không nhìn rõ",
+}
+
+
+def choice_question(cls, options):
+    lines = ["Vùng trong khung đỏ là gì? Chọn một:"]
+    for option in options:
+        text = f"{CLASS_VI[cls]} ({EXAMPLES[cls]})" if option == cls else LOOKALIKES[option]
+        lines.append(f"- {option}: {text}")
+    lines.append('Trả lời bằng JSON {"answer": "..."}.')
+    return "\n".join(lines)
+
+
+def confirm_trace_choice(backend, pictures, obj, cls, min_p, record=None):
+    """(status, reason, p) from one choice among the trace and its lookalikes; the
+    trace sits in the middle of the list, so neither end favours it."""
+    plain = list(LOOKALIKES)
+    options = (*plain[:2], cls, *plain[2:])
+    answer = backend.write(
+        [*pictures, choice_question(cls, options)],
+        SYSTEM,
+        16,
+        template={"next_field": lambda chosen: None if chosen else ("answer", options)},
+    )
+    if record:
+        record({"kind": "trace_check", "id": obj["id"], "class": cls, **answer})
+    field = (answer.get("fields") or {}).get("answer", {})
+    value, p = field.get("value", "unclear"), field.get("p", 0.0)
+    if value != cls:
+        return "rejected", f"trace_{value}", p
+    if p < min_p:
+        return "uncertain", "trace_low", p
+    return "confirmed", "", p
+
+
+def in_scene(cls, scene, off=()):
+    if cls in off:
+        return False
     return not (cls == "object_on_road" and scene.get("indoor_outdoor") == "indoor")
 
 
@@ -221,7 +265,7 @@ def check_object(backend, views, obj, box, scene, config, record=None):
         raise ValueError(f"{obj['id']}: label {obj['label']!r} has no v4 class")
     enabled = bool(obj.get("attributes_enabled"))
     crop, crop_box = views.crop([(box, RED)])
-    classes = [c for c in classes if in_scene(c, scene)]
+    classes = [c for c in classes if in_scene(c, scene, config.get("traces_off", ()))]
     if not classes:
         return {
             "class": BACKGROUND,
@@ -255,7 +299,14 @@ def check_object(backend, views, obj, box, scene, config, record=None):
     p = fields.get("class", {}).get("p", 0.0)
     status, reason = decide(cls, p, classes, config.get("class_min_p", 0.5))
     check_p = None
-    if status != "rejected" and CLASS_GROUP.get(cls) in CHECKED_GROUPS:
+    group = CLASS_GROUP.get(cls)
+    if status != "rejected" and group == "trace" and config.get("trace_check") == "choice":
+        verdict, why, check_p = confirm_trace_choice(
+            backend, pictures, obj, cls, config.get("trace_min_p", 0.8), record
+        )
+        if verdict != "confirmed":
+            status, reason = verdict, why
+    elif status != "rejected" and group in CHECKED_GROUPS:
         verdict, why, check_p = confirm(
             backend,
             pictures,
