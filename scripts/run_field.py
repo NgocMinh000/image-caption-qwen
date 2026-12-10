@@ -12,6 +12,7 @@ result is written to <output>/<image name>.json and the run archive to
 Rerunning the command skips images that already have a result; --only picks
 images by name (without extension). --detector llmdet_tiny swaps the grounding
 checkpoint (app/vision_registry.py); give such a run its own --output.
+--detection-from eval-runs/field-v4j reuses that run's detection of each image.
 """
 
 import argparse
@@ -52,6 +53,10 @@ def caption_one(image, args, runs):
     ]
     if args.detector:
         command += ["--detector", args.detector]
+    if args.detection_from:
+        previous = json.loads((args.detection_from / f"{image.stem}.json").read_text())
+        archived = args.detection_from / "runs" / previous["archive"]["run_id"]
+        command += ["--detection", str(archived / "detection" / "response.json")]
     for item in args.set or []:
         command += ["--set", item]
     started = time.perf_counter()
@@ -88,6 +93,12 @@ def main():
     parser.add_argument("--detector", choices=GROUNDING_MODELS, help="grounding checkpoint")
     parser.add_argument("--only", nargs="*", help="image names without extension")
     parser.add_argument("--set", action="append", metavar="KEY=VALUE", help="profile override")
+    parser.add_argument(
+        "--detection-from",
+        type=Path,
+        help="an earlier run's folder: reuse its detection of each image, so two runs "
+        "differ only after detection",
+    )
     args = parser.parse_args()
     runs = args.output / "runs"
     runs.mkdir(parents=True, exist_ok=True)

@@ -87,6 +87,9 @@ def select_regions(
     person_weight=1.0,
     apparel_weight=1.0,
     max_people=None,
+    label_limited=None,
+    one_family=False,
+    detector_first=False,
 ):
     """Drop overlapping boxes of the same concept family, then keep the top `limit`.
 
@@ -97,13 +100,25 @@ def select_regions(
     people do not count toward `limit` and have a cap of their own: a caption model
     that sees each region on its own has no context reason to drop a person.
 
+    label_limited(obj) narrows max_per_label to the objects it accepts. With
+    one_family, every label is one family for overlap (IoU only, not containment):
+    text regions that Qwen grounding names "sign", "printed text" and "product label"
+    over one logo are one region, while a house number inside a shop sign stays.
+
+    With detector_first, boxes only Qwen grounding found rank after every detector
+    box: where both cover one sign, the detector's box and label are kept (field-v4i
+    lost 5 detector signs to grounding boxes of the wrong type).
+
     Returns (selected objects in original order, skipped records). Runs before any
     caption model loads, so crowded scenes no longer fail after the expensive steps.
     """
     weight = image_size if rank_by_area else None
     order = sorted(
         range(len(objects)),
-        key=lambda i: priority(objects[i], i, weight, person_weight, apparel_weight),
+        key=lambda i: (
+            detector_first and objects[i].get("source") == "qwen_grounding",
+            priority(objects[i], i, weight, person_weight, apparel_weight),
+        ),
     )
     kept, skipped, per_label, people = [], [], {}, 0
     for i in order:
@@ -116,14 +131,18 @@ def select_regions(
             (
                 k
                 for k in kept
-                if concept(objects[k]["label"]) == family
-                and (
-                    iou(objects[k]["bbox_2d"], obj["bbox_2d"]) >= iou_threshold
-                    or (
-                        contain_threshold is not None
-                        and contained(objects[k]["bbox_2d"], obj["bbox_2d"]) >= contain_threshold
+                if (
+                    concept(objects[k]["label"]) == family
+                    and (
+                        iou(objects[k]["bbox_2d"], obj["bbox_2d"]) >= iou_threshold
+                        or (
+                            contain_threshold is not None
+                            and contained(objects[k]["bbox_2d"], obj["bbox_2d"])
+                            >= contain_threshold
+                        )
                     )
                 )
+                or (one_family and iou(objects[k]["bbox_2d"], obj["bbox_2d"]) >= iou_threshold)
             ),
             None,
         )
@@ -141,6 +160,7 @@ def select_regions(
         elif (
             max_per_label is not None
             and family != "person"  # every person matters; the cap is for parked cars
+            and (label_limited is None or label_limited(obj))
             and per_label.get(family, 0) >= max_per_label
         ):
             skipped.append({"id": obj["id"], "reason": "label_limit"})

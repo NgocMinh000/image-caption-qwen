@@ -27,7 +27,7 @@ def person_backend():
     def answers(prompt, field, values):
         return "person" if field == "class" else None
 
-    return EnumBackend(answers, texts={"Viết 1 đến 3 câu": "Một người đứng."})
+    return EnumBackend(answers, texts={"mô tả toàn cảnh": "Một người đứng."})
 
 
 def wait(client, job_id):
@@ -99,7 +99,8 @@ class EnumBackend:
     """Answers v4's constrained questions from a script, like a model would.
 
     `answers(prompt, field, values)` returns the value to pick (or None: the first of
-    `values` that is "unknown", else the first value); free writes return
+    `values` that is a v4 class, as the detector's own class would be, else "unknown"
+    if offered, else the first value); free writes return
     `texts[key]` for the first key found in the prompt. Every call is kept in
     `calls` as (kind, prompt, details).
     """
@@ -119,7 +120,12 @@ class EnumBackend:
                 name, values = field
                 value = self.answers(prompt, name, values)
                 if value not in values:
-                    value = "unknown" if "unknown" in values else values[0]
+                    from app.schema import CLASS_GROUP
+
+                    classes = [v for v in values if v in CLASS_GROUP]
+                    value = (
+                        classes[0] if classes else "unknown" if "unknown" in values else values[0]
+                    )
                 chosen[name] = value
                 fields[name] = {"value": value, "p": self.p}
             self.calls.append(("enum", prompt, chosen))

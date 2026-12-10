@@ -117,13 +117,11 @@ GROUP_CLASSES = {
     "text_region": (
         "license_plate",
         "sign",
-        "place_info",
         "clothing_text",
-        "product_label",
         "document_text",
         "screen_text",
     ),
-    "entrance": ("door", "gate", "window", "shutter"),
+    "entrance": ("door", "gate", "shutter"),
 }
 CLASS_GROUP = {c: g for g, classes in GROUP_CLASSES.items() for c in classes}
 CLASSES = tuple(CLASS_GROUP)
@@ -256,15 +254,12 @@ CLASS_VI = {
     "object_on_road": "vật rơi trên đường",
     "stain": "vết loang",
     "license_plate": "biển số xe",
-    "sign": "biển hiệu",
-    "place_info": "biển số nhà, địa chỉ",
+    "sign": "biển hiệu, biển số nhà",
     "clothing_text": "chữ trên quần áo",
-    "product_label": "nhãn sản phẩm",
-    "document_text": "chữ trên giấy tờ",
+    "document_text": "chữ trên giấy tờ, nhãn hàng",
     "screen_text": "chữ trên màn hình",
     "door": "cửa ra vào",
     "gate": "cổng",
-    "window": "cửa sổ",
     "shutter": "cửa cuốn",
 }
 

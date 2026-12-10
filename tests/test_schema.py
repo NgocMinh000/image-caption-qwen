@@ -61,7 +61,7 @@ def test_every_detector_label_maps_to_a_class_of_its_group():
     for group, labels in CATALOG.items():
         for label, cls in labels.items():
             assert schema.CLASS_GROUP[cls] == group, label
-    assert set(LABEL_CLASS) == set(LABEL_VI) == set(LABEL_GROUP)
+    assert set(LABEL_CLASS) == set(LABEL_VI) == set(LABEL_GROUP) - {"window"}  # a sink
     assert tuple(GROUP_LABELS) == schema.GROUPS
 
 

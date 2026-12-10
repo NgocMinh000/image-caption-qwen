@@ -134,7 +134,10 @@ def run(backend, image, detect, directory, config, emit=None):
     tick = lap("ground", tick)
 
     emit("select", objects=len(merged))
-    selected, skipped = geometry.select(merged, rules, image.size)
+    # a sink label (app/grounding_catalog.SINK_LABELS) or a phrase outside the catalog
+    # takes no selection slot; it is listed as not_checked, outside_catalog
+    in_catalog = [row for row in merged if class_of(row["label"])]
+    selected, skipped = geometry.select(in_catalog, rules, image.size)
     boxes = {row["id"]: row["bbox_2d"] for row in merged}
     objects = [base_object(row) for row in selected if class_of(row["label"])]
     geometry.annotate(objects, boxes, image.size, caption_config)

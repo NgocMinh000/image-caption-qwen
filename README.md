@@ -15,8 +15,8 @@ Schema (`app/schema.py`, nguồn duy nhất cho lớp, trường và nhãn tiế
 | vật giống vũ khí | blade_like, stick_like, gun_like (luôn `needs_review`) |
 | giấy tờ | card, sheet, booklet, envelope |
 | dấu vết | fire, smoke, burn_mark, broken_glass, damaged_door, damaged_vehicle, overturned_vehicle, object_on_road, stain |
-| vùng chữ | license_plate, sign, place_info, clothing_text, product_label, document_text, screen_text |
-| cửa, cổng | door, gate, window, shutter |
+| vùng chữ | license_plate, sign (cả biển số nhà), clothing_text, document_text (cả nhãn hàng), screen_text |
+| cửa, cổng | door, gate, shutter (không nhận diện cửa sổ) |
 
 Trường bối cảnh: `image_type` (cctv, close_up), `indoor_outdoor`, `place`, `lighting`, `infrared`, `backlit`, `weather`, `image_quality`, và `scene_disturbed` (chỉ hỏi khi ảnh chụp gần và ở trong nhà).
 

@@ -17,16 +17,21 @@ v4 (default; docs/plans/v4-plan.md, docs/plans/scope-v4.md)
   of it; ranking weighs score by sqrt(relative area), people x2.
   Geometry (app/geometry.py) gives region, area_ratio, parent_id, rider counts and
   whether a box is big enough for attributes. Each object then gets one
-  constrained JSON (app/object_check.py): its class among the candidates plus
-  background and other, then the class's attributes; the class probability decides
-  confirmed / uncertain / rejected. A weapon-like class is offered only to a box
-  the detector named as one, and must then pass a yes/no question at
-  `weapon_min_p`; every trace passes one choice at `trace_min_p` among itself,
-  a plain surface, an ordinary object, a person or vehicle and "unclear"
+  constrained JSON (app/object_check.py): its class among the candidates, the
+  things boxes of its group are mistaken for (a part of a person, a stall, a car
+  door, a fence: `object_check`), background and other, then the class's
+  attributes; the class probability decides confirmed / uncertain / rejected, and
+  a box only OWLv2 found at a low score needs p 0.95 (`weak_source`). A
+  weapon-like class is offered only to a box the detector named as one, and must
+  then pass one choice at `weapon_min_p` among itself and the tools, rails and
+  pipes it is mistaken for (`weapon_check`); every trace passes one choice at
+  `trace_min_p` among itself, a plain surface, an ordinary object, a person or
+  vehicle and "unclear"
   (`trace_check`), and an object on the road is not offered on an indoor photo.
   A text region is first asked whether it holds any text at all (`text_check`).
-  app/schema.py validates every object. The caption is written from the JSON and
-  checked against it by code (app/caption_v4.py). Decoding is greedy and
+  app/schema.py validates every object. The caption is written from grouped facts
+  (each person with their own things, the rest counted: `caption_style`) and
+  checked against the JSON by code (app/caption_v4.py). Decoding is greedy and
   non-thinking, with Chinese/Japanese/Korean tokens blocked.
 
 Detector choice
@@ -60,7 +65,7 @@ PROFILES = {
         "selection": {
             "max_regions": 16,
             "max_people": 20,
-            "max_text_regions": 8,
+            "max_text_regions": 12,
             "max_traces": 6,
             "min_side": 20,
             "text_min_side": 6,
@@ -70,6 +75,11 @@ PROFILES = {
             "contain_threshold": 0.8,
             "dedup_iou": 0.5,
             "max_per_label": 3,
+            # the cap keeps parked cars from taking every slot; on bags, papers and
+            # signs it dropped 6 objects and 6 signs of field-20 (v4g). Uncapped,
+            # entrances and weapon-like boxes added only false ones (v4i: 3 doors and
+            # gates, 3 metal pipes), so they keep it.
+            "label_limit_groups": ("vehicle", "entrance", "weapon_like"),
             "person_weight": 2.0,
         },
         "caption": {
@@ -109,11 +119,25 @@ PROFILES = {
             # A text region first passes "is there text?" ("choice"), or not ("off").
             "text_check": "choice",
             "text_min_p": 0.5,
+            # The class question: "legacy" (candidate classes first, then background and
+            # other) or "choice" (each group's lookalikes as options that reject the
+            # box, the detector's class never first); field-v4j comparison in
+            # docs/plans/v4-improve-plan.md.
+            "object_check": "choice",
+            # How a weapon-like verdict is checked: "yes_no" or "choice" among the
+            # weapon and the tools, rails and pipes it is mistaken for.
+            "weapon_check": "choice",
+            # A box only `source` found below `max_score`, confirmed below `min_p`,
+            # stays uncertain; None turns the rule off.
+            "weak_source": {"source": "owlv2", "max_score": 0.22, "min_p": 0.95},
             "object_tokens": 160,
             "duplicate_iou": 0.5,
             "duplicate_contain": 0.8,
-            # G5 caption
-            "caption_max_tokens": 200,
+            # G5 caption: "legacy" facts (one line per thing) or "grouped" (a person's
+            # things on the person's line, the rest counted by name and colour, 2-3
+            # sentences, a budget-cut caption ends at its last full sentence).
+            "caption_style": "grouped",
+            "caption_max_tokens": 320,
         },
     },
 }
@@ -131,10 +155,32 @@ OVERRIDES = {
     "weapon_min_p": ("caption", None, 0.05, 0.99),
     "trace_min_p": ("caption", None, 0.05, 0.99),
     "text_min_p": ("caption", None, 0.05, 0.99),
+    "caption_max_tokens": ("caption", None, 64, 1024),
 }
 FLOAT_OVERRIDES = {"class_min_p", "weapon_min_p", "trace_min_p", "text_min_p"}
 # Overrides that are not numbers: key -> (section, check(value) -> value).
 TRACE_CHECKS = ("yes_no", "choice")
+OBJECT_CHECKS = ("legacy", "choice")
+CAPTION_STYLES = ("legacy", "grouped")
+
+
+def _one_of(key, allowed):
+    def check(value):
+        if value not in allowed:
+            raise ValueError(f"{key} must be one of {', '.join(allowed)}")
+        return value
+
+    return check
+
+
+def _weak_source(value):
+    """ "off" or "source:max_score:min_p", e.g. "owlv2:0.22:0.95"."""
+    if value in ("off", "", None):
+        return None
+    source, max_score, min_p = value.split(":")
+    return {"source": source, "max_score": float(max_score), "min_p": float(min_p)}
+
+
 TEXT_CHECKS = ("choice", "off")
 
 
@@ -165,6 +211,10 @@ TEXT_OVERRIDES = {
     "trace_check": ("caption", _trace_check),
     "traces_off": ("caption", _traces_off),
     "text_check": ("caption", _text_check),
+    "object_check": ("caption", _one_of("object_check", OBJECT_CHECKS)),
+    "weapon_check": ("caption", _one_of("weapon_check", TRACE_CHECKS)),
+    "weak_source": ("caption", _weak_source),
+    "caption_style": ("caption", _one_of("caption_style", CAPTION_STYLES)),
 }
 
 

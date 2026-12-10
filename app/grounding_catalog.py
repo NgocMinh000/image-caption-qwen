@@ -123,17 +123,16 @@ CATALOG = {
         "signboard": "sign",
         "shop sign": "sign",
         "street sign": "sign",
-        "house number": "place_info",
-        "address plate": "place_info",
+        "house number": "sign",
+        "address plate": "sign",
         "text on clothing": "clothing_text",
-        "product label": "product_label",
+        "product label": "document_text",
         "printed text": "document_text",
         "screen with text": "screen_text",
     },
     "entrance": {
         "door": "door",
         "gate": "gate",
-        "window": "window",
         "rolling shutter": "shutter",
         "roller shutter": "shutter",
     },
@@ -141,7 +140,13 @@ CATALOG = {
 assert tuple(CATALOG) == GROUPS
 assert all(CLASS_GROUP[c] == g for g, labels in CATALOG.items() for c in labels.values())
 
-GROUP_LABELS = {group: tuple(labels) for group, labels in CATALOG.items()}
+# Labels the detector is still asked for, though their class is out of scope: a box it
+# names so is dropped before any check (app/v4.py). Without "window" in the prompt the
+# detector named windows "rolling shutter" and "gate", and Qwen confirmed them as
+# doors (field-v4h, 09/12/2026).
+SINK_LABELS = {"entrance": ("window",)}
+
+GROUP_LABELS = {group: (*labels, *SINK_LABELS.get(group, ())) for group, labels in CATALOG.items()}
 LABEL_CLASS = {label: cls for labels in CATALOG.values() for label, cls in labels.items()}
 LABEL_GROUP = {label: group for group, labels in GROUP_LABELS.items() for label in labels}
 
@@ -161,7 +166,7 @@ def labels_for(group, image_type=None):
 
     labels = GROUP_LABELS[group]
     if image_type == "cctv":
-        labels = tuple(x for x in labels if LABEL_CLASS[x] not in CLOSE_UP_ONLY)
+        labels = tuple(x for x in labels if LABEL_CLASS.get(x) not in CLOSE_UP_ONLY)
     return labels
 
 
@@ -280,7 +285,6 @@ LABEL_VI = {
     # entrance
     "door": "cửa",
     "gate": "cổng",
-    "window": "cửa sổ",
     "rolling shutter": "cửa cuốn",
     "roller shutter": "cửa kéo",
 }

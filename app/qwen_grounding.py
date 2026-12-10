@@ -57,9 +57,9 @@ GROUNDING_GROUPS = {
     "text_region": {
         "license plate": "license_plate",
         "sign": "sign",
-        "house number": "place_info",
+        "house number": "sign",
         "text on clothing": "clothing_text",
-        "product label": "product_label",
+        "product label": "document_text",
         "printed text": "document_text",
         "screen with text": "screen_text",
     },
@@ -77,7 +77,6 @@ GROUNDING_GROUPS = {
     "entrance": {
         "door": "door",
         "gate": "gate",
-        "window": "window",
         "rolling shutter": "shutter",
     },
 }

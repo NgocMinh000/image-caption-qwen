@@ -6,6 +6,12 @@ it says) and entrances. The model writes 1-3 sentences from them and the overvie
 may relate things to each other in its own words (scope: relations are not asked or
 verified).
 
+With `caption_style: "grouped"` (grouped_facts) a person's held and worn things go on
+the person's line, other things are counted by name and colour, names lose their
+alternatives ("xe đẩy", not "xe đẩy, xe ba gác"), the caption is asked in 2-3
+sentences led by the main activity, a caption cut by the token budget ends at its last
+full sentence, and the check takes no word the facts use for unsupported.
+
 check() needs no model call. A caption is wrong where it
   - names a catalog thing whose class the JSON does not hold (unsupported),
   - gives a thing or a garment a colour the JSON does not (colour),
@@ -146,6 +152,157 @@ def facts(scene, objects, text_regions, traces, max_people=8, max_things=12):
     for obj in kept + [t for t in traces if t["status"] == "confirmed"] + texts:
         counts["classes"][obj["class"]] = counts["classes"].get(obj["class"], 0) + 1
     return lines, counts
+
+
+# --- grouped facts (caption_style "grouped") ------------------------------------------
+# field-v4j: 6 of 20 captions were cut at the token budget, listing every bag on its own
+# line; class names with a comma ("biển hiệu, biển số nhà", place "sân, cổng") were
+# copied into the caption and then flagged; who carries what was guessed because the
+# owner was never named.
+CARRIED_GROUPS = frozenset({"personal_item", "device", "document", "weapon_like"})
+CAPTION_PLACE = {"yard_gate": "sân"}
+NOT_SHOWN = frozenset({"not_visible", "none_visible", "other"})
+HELD = frozenset({"in_hand", "worn"})
+
+
+def caption_name(cls):
+    """The class's first Vietnamese name: "xe đẩy" for "xe đẩy, xe ba gác"."""
+    return CLASS_VI[cls].split(",")[0].strip()
+
+
+def short_name(obj):
+    colour = obj["attributes"].get("color")
+    name = caption_name(obj["class"])
+    return f"{name} {vi(colour)}" if known(colour) else name
+
+
+def grouped_scene_line(scene):
+    parts = []
+    for field in SCENE_ORDER:
+        value = scene.get(field)
+        if not known(value) or value in NOT_SHOWN:
+            continue
+        text = CAPTION_PLACE.get(value) if field == "place" else None
+        parts.append(text or vi(value).replace(", ", " hoặc "))
+    if scene.get("infrared") == "yes":
+        parts.append("ảnh hồng ngoại đen trắng, không có màu")
+    if scene.get("backlit") == "yes":
+        parts.append("ngược sáng")
+    if scene.get("scene_disturbed") == "yes":
+        parts.append("đồ đạc bị xáo trộn")
+    return "Bối cảnh: " + ", ".join(parts) + "." if parts else ""
+
+
+def tally(names):
+    """["túi ni lông trắng"] * 3 -> ["ba túi ni lông trắng"], first-seen order."""
+    counted = {}
+    for name in names:
+        counted[name] = counted.get(name, 0) + 1
+    return [name if n == 1 else f"{number_vi(n)} {name}" for name, n in counted.items()]
+
+
+def grouped_facts(scene, objects, text_regions, traces, max_people=8, max_lines=8):
+    """(lines, counts) like facts(), with each person's own things on the person's line,
+    other things counted by name and colour, and every name without its alternatives."""
+    kept = [o for o in objects if o["status"] == "confirmed"]
+    people = sorted((o for o in kept if o["group"] == "person"), key=lambda o: -o["area_ratio"])
+    vehicles = {o["id"]: o for o in kept if o["group"] == "vehicle"}
+    things = sorted((o for o in kept if o["group"] != "person"), key=lambda o: -o["area_ratio"])
+    described = [p for p in people if p["attributes_enabled"]][:max_people]
+    shown = {p["id"] for p in described}
+    carried = {}
+    for obj in things:
+        if (
+            obj["group"] in CARRIED_GROUPS
+            and obj.get("parent_id") in shown
+            and obj["attributes"].get("placement", "worn") in HELD
+        ):
+            carried.setdefault(obj["parent_id"], []).append(obj)
+    lines = [grouped_scene_line(scene)] if grouped_scene_line(scene) else []
+    for k, person in enumerate(described, start=1):
+        # "đội mũ, nón đen" -> "đội mũ đen": each value by its first name
+        text = re.sub(r"(mũ), nón", r"\1", person_line(person, vehicles))
+        ridden = vehicles.get(person.get("parent_id"))
+        if ridden and person["attributes"].get("pose") == "on_vehicle":
+            text = text.replace(
+                "ngồi trên " + CLASS_VI[ridden["class"]], "ngồi trên " + short_name(ridden)
+            )
+        own = carried.get(person["id"])
+        if own:
+            text += "; cầm hoặc đeo " + joined(tally(short_name(o) for o in own))
+        lines.append(f"- Người {k}: {text}.")
+    far = len(people) - len(described)
+    if far:
+        lines.append(f"- {number_vi(far)} người khác ở xa hoặc quá nhỏ để tả.")
+    attached = {o["id"] for own in carried.values() for o in own}
+    rest = [o for o in things if o["id"] not in attached]
+    names = []
+    for obj in rest:
+        name = short_name(obj)
+        riders = obj.get("rider_count") or obj["attributes"].get("rider_count")
+        if obj["group"] == "vehicle" and riders:
+            name += f" (có {number_vi(riders)} người trên xe)"
+        if obj["group"] == "entrance" and known(obj["attributes"].get("state")):
+            name += " đang " + vi(obj["attributes"]["state"])
+        names.append(name)
+    counted = tally(names)
+    lines += [f"- {n}." for n in counted[:max_lines]]
+    if len(counted) > max_lines:
+        lines.append("- vài đồ vật nhỏ khác.")
+    for trace in [t for t in traces if t["status"] == "confirmed"]:
+        lines.append(f"- Dấu vết: {short_name(trace)}.")
+    texts = [t for t in text_regions if t["status"] == "confirmed"]
+    if texts:
+        lines.append(
+            f"- Có {joined(tally(caption_name(t['class']) for t in texts))} (không đọc nội dung)."
+        )
+    counts = {"people": len(people), "classes": {}}
+    for obj in kept + [t for t in traces if t["status"] == "confirmed"] + texts:
+        counts["classes"][obj["class"]] = counts["classes"].get(obj["class"], 0) + 1
+    return lines, counts
+
+
+def grouped_prompt(lines, counts, scene):
+    if len(lines) > (1 if lines and lines[0].startswith("Bối cảnh") else 0):
+        body = "Các điều đã xác định trong ảnh:\n" + "\n".join(lines)
+        if counts["people"]:
+            body += f"\nTổng cộng {counts['people']} người."
+        rule = (
+            "Câu đầu nói bối cảnh và việc chính đang diễn ra mà nhìn thấy rõ trong ảnh. "
+            "Không cần kể hết mọi vật: chọn người và vật quan trọng, gộp vật giống nhau. "
+            "Chỉ nhắc người và vật có trong danh sách. Chỉ nói ai mang vật gì hay ngồi trên "
+            "xe nào khi danh sách ghi như vậy. Màu, chi tiết của dòng nào chỉ thuộc người "
+            "hay vật của dòng đó."
+        )
+    else:
+        body = "\n".join(lines) or "Không có người hay vật nào được xác định."
+        rule = "Chỉ tả bối cảnh chung nhìn thấy, không nhắc người hay đồ vật cụ thể."
+    if scene.get("infrared") == "yes":
+        rule += " Ảnh hồng ngoại: không nói màu sắc."
+    return (
+        f"{body}\n\nViết 2 đến 3 câu tiếng Việt, tổng cộng không quá 70 chữ, mô tả toàn "
+        f"cảnh. {rule} Gọi người là 'một người', 'người thứ hai'…, không nói giới tính hay "
+        "tuổi (nam, nữ, đàn ông, phụ nữ, cô gái, trẻ em, người già). Vật giống vũ khí chỉ "
+        "gọi theo hình dạng như trong danh sách, không gọi là dao, súng hay dùi cui. Không "
+        "đọc chữ, biển số hay tên trong ảnh; không đoán danh tính, ý định. Không bắt đầu "
+        'bằng "Ảnh" hay "Trong ảnh". Chỉ trả caption.'
+    )
+
+
+# Phrases that hold a catalog word but name no catalog thing ("cửa" in "cửa hàng").
+NOT_THINGS = re.compile(
+    r"(?<!\w)(?:cửa hàng|cửa tiệm|cửa sổ|cửa kính trưng bày|số nhà|biển số nhà)(?!\w)", re.I
+)
+
+
+def said_in(phrase, text):
+    return bool(text) and re.search(rf"(?<!\w){re.escape(phrase.lower())}(?!\w)", text) is not None
+
+
+def last_sentence_end(text):
+    """`text` up to its last full sentence, when the token budget cut it."""
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", text)]
+    return text[: ends[-1]].strip() if ends else text
 
 
 def prompt(lines, counts, scene):
@@ -289,6 +446,9 @@ def problems_in(caption, context):
     found = []
     text = caption or ""
     present = context["classes"]
+    allowed = context.get("allowed", "")
+    if allowed:
+        text = NOT_THINGS.sub(" ", text)
     shape_free = _shape_free(text)
     for cls, name in SHAPE_CLASSES.items():
         if cls not in present and re.search(re.escape(name), text, re.I):
@@ -300,7 +460,7 @@ def problems_in(caption, context):
         if kind != "label" or phrase.lower() in weapon_phrases:
             continue
         cls = class_of_phrase(value)
-        if cls and cls not in present:
+        if cls and cls not in present and not said_in(phrase, allowed):
             found.append(("unsupported", phrase))
     clean = NOT_COLOR.sub(" ", text)
     colours = list(_COLOR.finditer(clean))
@@ -413,15 +573,25 @@ PROBLEM_VI = {
 
 def write_and_check(backend, picture, scene, objects, text_regions, traces, config, record=None):
     """(caption, report) for one image."""
-    lines, counts = facts(scene, objects, text_regions, traces)
+    grouped = config.get("caption_style", "legacy") == "grouped"
+    if grouped:
+        lines, counts = grouped_facts(scene, objects, text_regions, traces)
+    else:
+        lines, counts = facts(scene, objects, text_regions, traces)
     context = context_of(scene, objects, text_regions, traces, counts)
-    request = prompt(lines, counts, scene)
+    if grouped:
+        # a word the facts already use is not unsupported ("túi" of "túi ni lông")
+        context["allowed"] = " ".join(lines).lower()
+    request = (grouped_prompt if grouped else prompt)(lines, counts, scene)
 
     def ask(text, tag):
         answer = backend.write([picture, text], SYSTEM, config.get("caption_max_tokens", 200))
         if record:
             record({"kind": tag, "prompt": text, **answer})
-        return clean_caption(answer["text"])
+        body = answer["text"]
+        if grouped and answer.get("stop") not in (None, "end_of_turn"):
+            body = last_sentence_end(body)
+        return clean_caption(body)
 
     caption, removed = ask(request, "caption")
     report = {

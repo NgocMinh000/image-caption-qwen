@@ -231,6 +231,8 @@ def select(objects, rules, size):
     input order, skipped records).
     """
     parts = {"main": [], **{group: [] for group in SEPARATE}}
+    capped = rules.get("label_limit_groups")
+    limited = None if capped is None else (lambda o: group_of(o["label"]) in capped)
     kept, skipped = [], []
     largest = rules.get("mark_max_area")
     for obj in objects:
@@ -252,10 +254,14 @@ def select(objects, rules, size):
             min_side=rules.get("text_min_side", 6) if key == "text_region" else rules["min_side"],
             min_area=0.0 if key == "text_region" else rules.get("min_area", 0.0),
             rank_by_area=rules.get("rank_by_area", True),
-            contain_threshold=rules.get("contain_threshold"),
+            # a sign inside a loose box of a shop front is a sign of its own
+            contain_threshold=None if key == "text_region" else rules.get("contain_threshold"),
             max_per_label=rules.get("max_per_label"),
             person_weight=rules.get("person_weight", 1.0),
             max_people=rules.get("max_people") if key == "main" else None,
+            label_limited=limited,
+            one_family=key == "text_region",
+            detector_first=key == "text_region",
         )
         kept += chosen
         skipped += left

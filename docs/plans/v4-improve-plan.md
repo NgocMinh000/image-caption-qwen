@@ -327,3 +327,213 @@ H0 ─┬─ H1.1 → H1.2 → H1.3 → H1.4 → H1.5 ─┐
 - Túi ni-lông ở station-3 được tìm lại, đúng mục đích của bản sửa.
 - Một box khác cũng đi theo đường này nhưng thành box thừa.
 - Các chỉ số còn lại không đổi.
+
+## Quyết định scope (09/12/2026)
+
+Chủ dự án đã trả lời ba câu hỏi:
+
+1. **H1.1.4:** không cần nhận diện cửa sổ. Bỏ lớp `window`; nhóm cửa còn `door`, `gate`, `shutter`.
+2. **H1.3.2:** có. Người ở xa gộp thành một mục "đám đông, khoảng N người".
+3. **H2.3.3:** đồng ý gộp lớp vùng chữ: `place_info` vào `sign`, `product_label` vào `document_text`.
+
+## Nguyên nhân lỗi của field-v4g: do detector, do Qwen hay do luật pipeline
+
+Cách làm:
+
+- Với mỗi box lỗi, so nhãn gốc của detector, lớp Qwen chọn và đáp án.
+- Với mỗi box bị sót, tìm box detector gần nhất (trước bước chọn box) rồi xem số phận của nó trong pipeline.
+- Ảnh cắt của mọi box lỗi đã được xem lại bằng mắt.
+
+### Vật thể: 65 box lỗi, 25 box bị sót
+
+| Nguyên nhân | Số box | Ai chịu |
+|---|---|---|
+| Detector đề xuất box trên vật không thuộc danh mục, Qwen giữ nguyên nhãn và xác nhận | 30 | Detector đề xuất, Qwen không lọc |
+| Như trên, nhưng Qwen đổi sang một lớp khác rồi xác nhận (ghế cắt tóc thành `suitcase`, đồng hồ điện thành `tablet`, gạt tàn thành `card`) | 16 | Qwen |
+| Box đúng vật nhưng sai lớp | 12 | Qwen 6. Detector gán nhãn sai và danh sách lựa chọn thiếu lớp đúng 6 (dao mang nhãn "stick" nên không có `blade_like`) |
+| Box detector chỉ phủ một phần vật | 6 | Detector |
+| Box trùng | 1 | Luật |
+
+- Trong 46 box ở hai dòng đầu, khoảng 9 box có thể là **vật thật mà đáp án bỏ sót**: túi đeo trên người, điện thoại cầm tay, túi ni-lông. Cần người kiểm tra (H0.1).
+- **Detector:**
+  - Không có vật thể nào bị sót vì detector không thấy. Cả 25 box sót đều có box detector với IoU ≥ 0.5.
+  - Nhưng 134 trên 342 box được hỏi Qwen (39%) là box không có thật. Điểm trung vị của box sai là 0.21, của box đúng là 0.48.
+- **Qwen:**
+  - Với 134 box không có thật, Qwen loại 58, để `uncertain` 23 và **xác nhận 53 (40%)**, thường với `class_p` từ 0.85 đến 1.0.
+  - Với box thật, Qwen xác nhận 95%.
+  - Có 30 trên 46 box sai giữ nguyên nhãn của detector, tức Qwen thiên về lựa chọn được đưa ra.
+  - Người trong gương, trên TV hay poster bị nhận là người thật dù có lựa chọn `not_real_person`.
+  - Cửa xe được nhận là `door`.
+- **Box sót:**
+  - 8 bị tính là sai lớp;
+  - 7 do luật (`label_limit` 6, box trùng 1);
+  - 4 do Qwen trả `background` cho cửa ở cafe-1 (hệ quả của H1.1.1, vì nhãn gốc là "broken glass" / "broken door");
+  - 2 do Qwen để `uncertain`;
+  - 4 có box detector nhưng không được ghép.
+
+### Vùng chữ: 47 box lỗi, 37 box bị sót
+
+| Nguyên nhân | Số box | Ai chịu |
+|---|---|---|
+| Qwen grounding: vùng đúng nhưng loại sai | 17 | Qwen |
+| Qwen grounding: vùng không có chữ (áo, đồng phục), cộng 3 box trùng trên cùng một logo | 9 | Qwen |
+| Box detector mang nhãn không phải chữ (stain, metal pipe, window, gate, shoulder bag) bị đổi sang lớp chữ qua nhãn thay thế | 9 | Luật, giống lỗi nhóm cửa đã chặn ở H1.1.1 |
+| Box detector phủ quá rộng (cả TV, cả mặt tiền) | 4 | Detector |
+| Box detector có chữ nhưng Qwen chọn sai loại | 5 | Qwen |
+| Watermark ảnh ("facebook.com/…") | 2 | Đáp án: chữ thật nhưng không phải chữ trong cảnh |
+
+- **Câu hỏi "có chữ không":** cho qua 12 vùng không có chữ, phần lớn là quần áo. Loại nhầm 4 vùng có chữ:
+  - 2 tấm biển mờ ở streetfood-3, đáp án có thể sai;
+  - 2 bảng tên nhỏ trên áo.
+- **Box sót:**
+  - 13 bị tính là sai lớp;
+  - 11 do luật: `label_limit` 6, `region_limit` 2, box trùng 2, ngoài danh mục 1;
+  - 8 cả detector lẫn Qwen grounding đều không thấy: chữ trên túi, thùng rác, mái hiên, chữ Thái, bảng giờ tàu;
+  - 4 do Qwen trả `no_text`;
+  - 1 box detector lệch.
+- **Qwen grounding:**
+  - Mất 16.1 s mỗi ảnh, nhiều hơn detector (6.8 s) và bước kiểm tra từng box (14.9 s).
+  - Đổi lại có 9 box đúng mà detector không có, và 26 box sai.
+
+### Phần khác
+
+- **Caption:** 6 cụm từ sai đều đến từ box detector không có thật rồi được Qwen xác nhận.
+  Hai trong số đó Qwen tự bịa, với `class_p` 0.94: "điện thoại" trên một khuôn mặt, "máy tính bảng" trên đồng hồ điện.
+- **Scene (`place`):** 4 lỗi đều do Qwen chọn một địa điểm có trong danh mục thay vì `other`.
+- **Thuộc tính:** toàn bộ lỗi thuộc thuộc tính đều do Qwen.
+
+### Hướng sửa theo nguyên nhân
+
+| Ai chịu | Việc làm |
+|---|---|
+| Luật (rẻ, chắc chắn) | `max_per_label` không áp cho vùng chữ và đồ mang theo. Thêm `text_region` vào `OWN_GROUP_ONLY`. Gộp box grounding trùng nhau dù khác nhãn. Nhãn "stick" và "knife" luôn kèm `blade_like`. Bỏ `window` và gộp lớp chữ (theo scope). |
+| Detector | Ngưỡng riêng cho box chỉ OWLv2 báo (H1.5). Bỏ box nằm gọn trong một box lớn hơn cùng lớp. |
+| Qwen | Đảo thứ tự lựa chọn hoặc đưa `other` lên đầu để giảm thiên lệch theo nhãn detector. Câu hỏi chọn lựa H1.2 và H1.4. Định nghĩa `door` là cửa của công trình, không phải cửa xe. H2.2 hỏi vật mang chữ. Thu hẹp grounding về biển hiệu, hoặc bỏ, để lấy lại khoảng 16 s mỗi ảnh. |
+| Đáp án | Người kiểm tra khoảng 9 box vật thể nghi đáp án sót, 2 biển mờ và watermark (H0.1). |
+
+### Bước 1 theo nguyên nhân: sửa luật và áp scope mới (field-v4h → v4j, 09/12/2026)
+
+**Đáp án đã đổi**, nên mọi run trong bảng dưới đều được chấm lại bằng cùng một đáp án:
+
+- Bỏ `window`; gộp `place_info` vào `sign` và `product_label` vào `document_text`.
+  `score_field.py` đổi các lớp này giống hệt cho run cũ (`RETIRED`).
+- Thêm 16 vật và biển hiệu thật mà đáp án còn thiếu: 4 cuốn sách, 5 túi ni-lông, 1 tờ giấy, 6 biển hiệu.
+  Các vật này tìm thấy trong field-v4h và đã được xem lại bằng mắt.
+  Đáp án trước đó dựng từ những run bị giới hạn 3 box mỗi nhãn, nên thiếu vật thứ 4 trở đi.
+
+**Thay đổi trong code:**
+
+- `max_per_label` chỉ áp cho nhóm xe, cửa và dạng vũ khí (`label_limit_groups`).
+  Không áp cho đồ mang theo, giấy tờ và vùng chữ.
+- `max_text_regions` tăng từ 8 lên 12.
+- Lớp vùng chữ chỉ được đưa ra qua nhãn thay thế cho box có nhãn gốc thuộc các nhóm vùng chữ, thiết bị, giấy tờ, đồ mang theo hoặc xe (`ALTERNATIVE_FROM`).
+- `stick_like` và `blade_like` luôn được hỏi cùng nhau (`WEAPON_SIBLINGS`).
+- Chọn box vùng chữ:
+  - box trùng nhau (IoU ≥ 0.5) bị gộp dù khác nhãn;
+  - box detector được giữ trước box Qwen grounding;
+  - không loại box nằm gọn trong box khác.
+- "window" vẫn là nhãn hỏi detector, nhưng box mang nhãn này bị bỏ trước khi chọn box (`SINK_LABELS`).
+  Ở v4h, khi bỏ hẳn nhãn này, detector gọi cửa sổ là "rolling shutter", và Qwen xác nhận chúng thành `door`.
+
+**Kết quả** (cùng đáp án mới):
+
+| Run | Vật thể P / R | Vùng chữ P / R | Chữ sai loại | Cụm từ sai trong caption | Thời gian |
+|---|---|---|---|---|---|
+| v4g | 0.733 / 0.837 | 0.506 / 0.524 | 17 | 6 | 61.5 s |
+| v4h: luật và scope | 0.692 / 0.902 | 0.558 / 0.691 | 8 | 4 | 62.1 s |
+| v4i: thêm nhãn sink "window" | 0.700 / 0.902 | 0.563 / 0.691 | 8 | 4 | 61.2 s |
+| v4j: ưu tiên box detector cho chữ, giữ giới hạn cho cửa và vũ khí | **0.703 / 0.902** | **0.580 / 0.691** | **3** | **3** | 62.1 s |
+
+**Nhận xét:**
+
+- Recall tăng rõ ở cả hai danh sách; nhầm loại vùng chữ gần như hết.
+- Precision vật thể giảm 0.03. Theo nhóm, số box (đúng, sai) từ v4g đến v4j:
+  - giấy tờ (5, 6) → (12, 9);
+  - đồ mang theo (34, 18) → (39, 22);
+  - cửa (0, 4) → (0, 7): cửa xe, lưới tản nhiệt và hàng rào bị gọi là `door` / `gate`;
+  - dạng vũ khí (2, 5) → (3, 6).
+- Cửa vẫn chưa có box nào đúng. Đây là việc của H1.1.2 (câu hỏi có/không cho nhóm cửa).
+- Box Qwen grounding được chọn giảm từ 35 xuống 11, với precision 0.55.
+  Còn 5 biển hiệu sót vì `region_limit` khi giới hạn là 12.
+
+## Phân tích từng bước của field-v4j (10/12/2026)
+
+Dữ liệu lấy từ log của từng run: `detection/response.json`, `caption/*/calls.jsonl` (mỗi lượt hỏi Qwen kèm p và thời gian) và `caption_check`.
+"Box thật" là box có IoU ≥ 0.5 với một mục trong đáp án.
+
+| Bước | Số đo | Nhận xét |
+|---|---|---|
+| Detector | 900 box (45 mỗi ảnh); 778 thuộc danh mục; chỉ 37% là box thật | Precision theo nguồn: `fused` 81%, DINO 65%, **chỉ OWLv2 22%** (129/589) |
+| Detector, recall | Vật thể **184/184**: nhãn đúng 150, đúng qua nhãn thay thế 31. Vùng chữ 64/84; 19 vùng không có box nào | Vật thể không bị sót ở bước này |
+| Qwen grounding | 126 box, trong đó 98 là box mới; chỉ 36% box mới là chữ thật. Đóng góp riêng 6 vùng chữ đúng | Tốn **15.9 s mỗi ảnh (31%)** |
+| Chọn box | Mất 6 vật thể và 10 vùng chữ (`region_limit` 5, trùng 5) | Lọc được nhiều box sai: trùng 91, `region_limit` 126, quá nhỏ 45 |
+| Qwen kiểm tra lớp | Với box không thật của nhóm người, đồ mang theo, xe, thiết bị, giấy tờ, cửa: xác nhận 69, `uncertain` 7, **chỉ loại 19 (20%)** | 108/149 box sai được xác nhận đúng bằng lớp đứng đầu danh sách, tức nhãn của detector |
+| Câu hỏi chọn lựa của dấu vết | Loại 35/42 box sai (**83%**) | Câu hỏi có lựa chọn "giống mà không phải" cụ thể thì hiệu quả |
+| Câu hỏi có/không cho vũ khí | Trả lời "yes" cho 22/23 box sai | Không lọc được gì; chỉ ngưỡng `weapon_min_p` tạo ra `uncertain` |
+| Câu hỏi "có chữ không" | Box không có chữ được cho qua 52/89; box có chữ được cho qua 63/67 | Lọc yếu |
+| `class_p` | Từ 0.99 trở lên: 73% đúng; 0.9–0.99: 44%; dưới 0.9: 35% | Box rất nhỏ (dưới 0.2% ảnh) chỉ 49% đúng |
+| Thuộc tính | 93% đúng; p ≥ 0.9: 96%; p < 0.7: 80% | Yếu nhất: `legibility` 0.79, `placement` 0.85, `lower_color` 0.85 |
+| Caption | **6/20 bị cắt giữa câu** ở giới hạn 200 token; tới 10 câu dù prompt yêu cầu 1–3 câu | Ảnh càng đông vật thì caption càng thành danh sách, sự kiện chính bị mất |
+| `caption_check` | 9 lỗi trên 8 ảnh, **cả 9 đều báo nhầm**: "cửa hàng", "biển số nhà", "sân, cổng", "túi ni lông" đều có trong facts | 8 lần viết lại vô ích, mỗi lần 6.4 s; ở barber-1, lần viết lại bỏ mất câu chính (cắt tóc) |
+| Quan hệ trong caption | Ai cầm túi nào, ai ngồi trên xe nào: model tự bịa. `parent_id` có sẵn nhưng không được đưa vào facts | Scorer chưa đo loại lỗi này |
+| Scene `place` | Danh mục không có ruộng, lớp học, văn phòng; model chọn sai với p tới 0.97 | `yard_gate` dẫn tới chữ "cổng" bị bịa trong caption |
+| Thời gian | 51.3 s xử lý: grounding 15.9, kiểm tra 16.0, caption 11.2, detector 6.7, cổng ảnh 1.5 | 49% lượt hỏi kiểm tra là trên box không thật |
+
+## Bước 2: câu hỏi kiểm tra vật có lựa chọn "giống mà không phải" và caption gom nhóm (10/12/2026)
+
+Cả hai cải tiến chạy trên field-20 với detection của field-v4j (`run_field.py --detection-from`), nên mọi khác biệt chỉ đến từ Qwen. Pipeline tất định: run chỉ đổi caption cho kết quả vật thể giống hệt v4j. Ngưỡng và lựa chọn được chỉnh trên chính field-20, nên số liệu có phần lạc quan; cần kiểm lại trên field-20b.
+
+**Mục 1: kiểm tra vật** (`object_check: choice`, `weapon_check: choice`, `weak_source`)
+- Mỗi nhóm có các lựa chọn "giống mà không phải": nếu Qwen chọn một trong số đó thì box bị loại. Lớp của detector không bao giờ đứng đầu danh sách.
+  - túi: "một phần của người";
+  - xe: "quầy hàng, đồ đạc";
+  - cửa: "cửa xe ô tô", "hàng rào, tường";
+  - thiết bị, giấy tờ: "vật khác", "vật phẳng".
+- Vũ khí được kiểm tra bằng câu hỏi chọn lựa (dụng cụ, đồ dùng, thanh hay ống gắn liền) thay cho câu hỏi có/không.
+- Box chỉ OWLv2 tìm ra, điểm dưới 0.22, mà Qwen xác nhận với p dưới 0.95, thì để uncertain.
+- Vùng chữ, và box có lớp chữ trong danh sách lựa chọn, giữ câu hỏi cũ.
+
+**Mục 2: caption** (`caption_style: grouped`, 320 token)
+- Đồ một người đang cầm hoặc đeo nằm trên dòng của người đó; vật còn lại đếm gộp theo tên và màu.
+- Tên lớp chỉ lấy phần đầu ("xe đẩy", "biển hiệu", địa điểm "sân" thay cho "sân, cổng").
+- Yêu cầu viết 2–3 câu, câu đầu nêu việc chính đang diễn ra. Caption bị cắt vì hết token thì kết thúc ở câu đầy đủ cuối cùng.
+- Bước kiểm tra không báo lỗi những từ đã có trong danh sách vật, cũng như "cửa hàng", "số nhà".
+
+| | v4j | chỉ mục 1 | chỉ mục 2 | cả hai (v4k-final) |
+|---|---|---|---|---|
+| Vật thể P / R (F1) | .703 / .902 (.790) | .786 / .859 (.821) | .703 / .902 | **.801 / .853 (.826)** |
+| Box sai được xác nhận | 57 | 31 | 57 | 28 |
+| Vùng chữ P / R | .580 / .691 | .576 / .631 | .580 / .691 | .580 / .691 |
+| Lỗi caption theo đáp án | 3 | 1 | 3 | 0 |
+| Caption bị cắt | 6 | 3 | 1 | 1 |
+| Số chữ / câu mỗi caption | 117 / 4.8 | 109 / 4.7 | 77 / 3.6 | ~80 / 3.8 |
+| Lần viết lại caption | 8 | 6 | 1 | 3 |
+| Token sinh: kiểm tra / caption | 16.1k / 3.6k | 14.9k / 3.3k | 16.1k / 2.0k | ~15k / ~2.1k |
+
+Cột "chỉ mục 1" là field-v4k-obj2, chưa có bản sửa cho vùng chữ. Thời gian chạy không so được, vì lúc chạy CPU bị một job khác chiếm (load 50 trên 12 nhân, mỗi lượt Qwen chậm tới 5 lần); vì vậy so bằng số token sinh.
+
+**Hiệu quả từng lựa chọn của mục 1** (box sai bị loại / vật đúng bị mất):
+
+| Lựa chọn | Kết quả |
+|---|---|
+| một phần của người | 16 / 2 |
+| hàng rào, tường | 6 / 0 |
+| nền (mô tả mới) | 10 / 1 |
+| quầy hàng, đồ đạc | 4 / 2 |
+| cửa xe, vật khác, thanh gắn liền | mỗi lựa chọn 1 / 0 |
+
+Ba lựa chọn đã bỏ sau field-v4k-obj:
+- "một phần của xe" (9 / 7): loại nhầm xe đỗ bị che một phần;
+- "hàng hóa" (1 / 4): túi ni lông ở chợ chính là hàng hóa;
+- cuốc, xẻng trong lựa chọn "dụng cụ" (0 / 2): phạm vi tính nông cụ là vật dạng gậy.
+
+Luật OWLv2 điểm thấp loại 14 box sai nhưng mất 6 vật đúng; mô phỏng trên v4j dự báo 14 / 1. Sau khi bỏ áp cho vùng chữ, luật này còn 2 / 1.
+
+**Còn lại sau bước 2:**
+- 17 người sai: người trong gương, trên TV, người trong đám đông mà đáp án không đánh từng người (H1.3).
+- 19 xe sai: chưa có lựa chọn "giống mà không phải" nào dùng được cho nhóm xe.
+- Caption vẫn bịa quan hệ dù danh sách vật ghi đúng: "đứng trên xe đẩy" (market-1, market-2), "ngồi trên xe bán tải" (streetfood-3), "quỳ trên phương tiện" (construction-2). Cần thêm luật kiểm tra "trên + xe" cho người không ở tư thế trên xe.
+- Một số caption vẫn dài hơn 70 chữ (motorbike-2, streetfood-1).
+- Đánh giá sự kiện chính là đọc tay: caption mới nêu được khoảng 11–12 trong 14 ảnh có hoạt động rõ, bản cũ khoảng 3–4. Điểm số chưa đo phần này.
+
+Cả hai mục được bật mặc định trong profile v4. Muốn quay về cách cũ: `--set object_check=legacy --set weapon_check=yes_no --set weak_source=off --set caption_style=legacy --set caption_max_tokens=200`.

@@ -7,6 +7,7 @@ from PIL import Image
 
 from app import caption_v4, object_check
 from app.profiles import resolve
+from app.schema import CLASS_GROUP
 from tests.tests_support import EnumBackend
 
 
@@ -16,14 +17,14 @@ def test_candidates_are_the_own_class_then_alternative_classes():
         "label": "machete",
         "alternatives": [
             {"label": "sword", "score": 0.4},  # same class
-            {"label": "baseball bat", "score": 0.3},  # weapon-like: own class only
+            {"label": "baseball bat", "score": 0.3},  # weapon-like: own class and sibling
             {"label": "backpack", "score": 0.3},
             {"label": "person", "score": 0.9},  # never offered to a thing
             {"label": "lamp", "score": 0.5},  # outside the catalog
             {"label": "pistol", "score": 0.01},  # too weak
         ],
     }
-    assert object_check.candidate_classes(obj) == ["blade_like", "backpack"]
+    assert object_check.candidate_classes(obj) == ["blade_like", "stick_like", "backpack"]
     phone = {"label": "phone", "alternatives": [{"label": "knife", "score": 0.6}]}
     assert object_check.candidate_classes(phone) == ["phone"]
     assert object_check.specials(["person"]) == ["not_real_person", "background", "other"]
@@ -247,12 +248,12 @@ def street_backend():
         if field == "class":
             if "thùng các tông" in prompt:
                 return "background"
-            return values[0]
+            return next(v for v in values if v in CLASS_GROUP)
         return scripted.get(field)
 
     return EnumBackend(
         answer,
-        texts={"Viết 1 đến 3 câu": "Một người áo khoác đen đi xe máy đỏ trên đường phố, cầm dao."},
+        texts={"mô tả toàn cảnh": "Một người áo khoác đen đi xe máy đỏ trên đường phố, cầm dao."},
     )
 
 
@@ -402,7 +403,7 @@ def test_a_weapon_verdict_must_pass_its_own_yes_no_question(answer, p, status, r
         return out
 
     backend.write = write
-    config = resolve("v4")["caption"]
+    config = resolve("v4", {"weapon_check": "yes_no"})["caption"]
     views = Views(Image.new("RGB", (200, 100), "gray"), config)
     obj = {"id": "k", "label": "knife", "alternatives": [], "attributes_enabled": False}
     verdict = object_check.check_object(
@@ -508,11 +509,31 @@ def test_steam_is_a_lookalike_of_smoke_only():
 def test_an_entrance_class_comes_through_an_alternative_only_to_an_entrance_box():
     glass = {
         "label": "broken glass",
-        "alternatives": [{"label": "window", "score": 0.4}, {"label": "phone", "score": 0.3}],
+        "alternatives": [{"label": "door", "score": 0.4}, {"label": "phone", "score": 0.3}],
     }
     assert object_check.candidate_classes(glass) == ["broken_glass", "phone"]
-    door = {"label": "door", "alternatives": [{"label": "window", "score": 0.4}]}
-    assert object_check.candidate_classes(door) == ["door", "window"]
+    door = {"label": "door", "alternatives": [{"label": "gate", "score": 0.4}]}
+    assert object_check.candidate_classes(door) == ["door", "gate"]
+
+
+def test_a_text_class_comes_through_an_alternative_only_to_a_box_that_carries_text():
+    pipe = {"label": "metal pipe", "alternatives": [{"label": "sign", "score": 0.4}]}
+    assert object_check.candidate_classes(pipe) == ["stick_like", "blade_like"]
+    stain = {"label": "stain", "alternatives": [{"label": "printed text", "score": 0.4}]}
+    assert object_check.candidate_classes(stain) == ["stain"]
+    tablet = {"label": "tablet", "alternatives": [{"label": "screen with text", "score": 0.4}]}
+    assert object_check.candidate_classes(tablet) == ["tablet", "screen_text"]
+
+
+def test_a_knife_called_stick_is_offered_the_blade_class():
+    assert object_check.candidate_classes({"label": "stick"}) == ["stick_like", "blade_like"]
+
+
+def test_window_is_out_of_scope_and_text_classes_are_merged():
+    assert "window" not in CLASS_GROUP
+    assert "place_info" not in CLASS_GROUP and "product_label" not in CLASS_GROUP
+    assert object_check.class_of("house number") == "sign"
+    assert object_check.class_of("product label") == "document_text"
 
 
 @pytest.mark.parametrize(
@@ -566,3 +587,10 @@ def test_a_text_box_without_text_is_still_asked_about_its_other_classes():
     assert verdict["candidates"] == ["plastic_bag"]
     assert (verdict["class"], verdict["status"]) == ("plastic_bag", "confirmed")
     assert "clothing_text" not in backend.calls[-1][1]
+
+
+def test_window_stays_a_detector_label_whose_boxes_are_never_checked():
+    from app.grounding_catalog import GROUP_LABELS, labels_for
+
+    assert "window" in GROUP_LABELS["entrance"] and "window" in labels_for("entrance", "cctv")
+    assert object_check.class_of("window") is None

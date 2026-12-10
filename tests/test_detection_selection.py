@@ -260,10 +260,11 @@ def test_cjk_tokens_are_found_and_blocked(tmp_path, monkeypatch):
 
 
 def test_every_catalog_label_has_a_vietnamese_name():
-    from app.grounding_catalog import LABEL_VI
+    from app.grounding_catalog import LABEL_VI, SINK_LABELS
 
     catalog = {label for labels in GROUP_LABELS.values() for label in labels}
-    assert catalog == set(LABEL_VI)
+    sinks = {label for labels in SINK_LABELS.values() for label in labels}
+    assert catalog - sinks == set(LABEL_VI)
 
 
 def test_names_resolve_to_catalog_labels_or_outside():
@@ -339,3 +340,75 @@ def test_selection_favours_people_caps_labels_and_merges_nested_boxes():
     child, coat = objects[1], objects[2]
     assert rank(child) < rank(coat)  # a person outranks a larger, more confident coat
     assert priority(coat, 0, (1000, 1000)) < priority(child, 0, (1000, 1000))
+
+
+def test_the_label_cap_applies_only_to_the_groups_named():
+    from app.geometry import select
+
+    def box(identifier, label, x):
+        return {"id": identifier, "label": label, "bbox_2d": [x, 0, x + 80, 200], "score": 0.5}
+
+    objects = [
+        *[box(f"car-{i}", "car", i * 100) for i in range(5)],
+        *[box(f"bag-{i}", "handbag", i * 100) for i in range(5)],
+    ]
+    rules = {
+        "max_regions": 16,
+        "min_side": 1,
+        "max_text_regions": 8,
+        "max_traces": 4,
+        "max_per_label": 3,
+        "label_limit_groups": ("vehicle",),
+    }
+    kept, skipped = select(objects, rules, (1000, 1000))
+    assert {s["id"] for s in skipped} == {"car-3", "car-4"}
+    assert sum(o["label"] == "handbag" for o in kept) == 5
+
+
+def test_text_regions_over_one_spot_are_one_region_whatever_their_label():
+    from app.geometry import select
+
+    def box(identifier, label, bbox):
+        return {"id": identifier, "label": label, "bbox_2d": bbox, "score": 0.4}
+
+    objects = [
+        box("a", "product label", [100, 100, 200, 160]),
+        box("b", "printed text", [102, 101, 201, 162]),
+        box("c", "screen with text", [99, 99, 198, 158]),
+        box("shop", "shop sign", [0, 0, 600, 300]),
+        box("shirt", "text on clothing", [500, 200, 560, 240]),  # inside, another family
+    ]
+    rules = {
+        "max_regions": 16,
+        "min_side": 1,
+        "max_text_regions": 8,
+        "max_traces": 4,
+        "contain_threshold": 0.8,
+    }
+    kept, skipped = select(objects, rules, (1000, 1000))
+    assert {o["id"] for o in kept} == {"b", "shop", "shirt"}  # the larger of a, b, c
+
+
+def test_text_keeps_the_detector_box_over_grounding_and_signs_inside_a_shop_front():
+    from app.geometry import select
+
+    def box(identifier, label, bbox, score, source="detector"):
+        return {"id": identifier, "label": label, "bbox_2d": bbox, "score": score, "source": source}
+
+    objects = [
+        box("qwen", "screen with text", [100, 100, 300, 200], 0.35, "qwen_grounding"),
+        box("det", "shop sign", [102, 98, 298, 205], 0.2),
+        box("front", "shop sign", [0, 0, 900, 600], 0.2),
+        box("inner", "signboard", [600, 300, 700, 350], 0.2),
+    ]
+    rules = {
+        "max_regions": 16,
+        "min_side": 1,
+        "max_text_regions": 8,
+        "max_traces": 4,
+        "contain_threshold": 0.8,
+    }
+    kept, skipped = select(objects, rules, (1000, 1000))
+    assert {o["id"] for o in kept} == {"det", "front", "inner"}
+    assert [s["id"] for s in skipped] == ["qwen"]
+    assert {s["reason"] for s in skipped} == {"duplicate_box"}

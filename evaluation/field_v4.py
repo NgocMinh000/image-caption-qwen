@@ -111,16 +111,24 @@ def check_key(key):
 
 
 # --- predictions --------------------------------------------------------------------
+# Classes the scope dropped or merged on 09/12/2026, so runs made before still score
+# against the current key: None drops the prediction.
+RETIRED = {"window": None, "place_info": "sign", "product_label": "document_text"}
+
+
 def predictions(result):
     """{list name: [prediction]} with class, group, bbox, status, p and flat attributes."""
     out = {name: [] for name in LISTS}
     if result.get("result_layout") == "v4":
         for list_name in LISTS:
             for obj in result.get(list_name, []):
+                cls = RETIRED.get(obj["class"], obj["class"])
+                if cls is None:
+                    continue
                 out[list_name].append(
                     {
                         "id": obj["id"],
-                        "class": obj["class"],
+                        "class": cls,
                         "group": obj["group"],
                         "bbox": obj["bbox"],
                         "status": obj["status"],

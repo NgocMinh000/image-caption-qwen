@@ -26,6 +26,13 @@ An object on the road is not offered on an indoor photo; classes in `traces_off`
 are never offered. Smoke, fire, stains and burn marks have lookalikes of their own
 (steam, lights, shadows and dirt).
 
+With `object_check: "choice"` the class question also offers the things each group's
+boxes are mistaken for (a part of a person, goods on a stall, a car door, a fence:
+GROUP_LOOKALIKES), which reject the box, and no candidate class stands first. With
+`weapon_check: "choice"` a weapon-like verdict passes one choice among the weapon and
+the tools, rails and pipes it is mistaken for, as traces do. `weak_source` leaves a
+box only OWLv2 found at a low score uncertain unless Qwen is very sure.
+
 A text region is first asked whether it holds text at all (`text_check: "choice"`):
 "no_text" rejects it before its class is asked, unless its alternatives name
 non-text classes, which are then asked alone; "unclear" leaves it uncertain.
@@ -55,7 +62,17 @@ SPECIAL_VI = {
     NOT_REAL: "người không có thật: hình vẽ, poster, hình trên màn hình, trong gương, "
     "tượng, ma-nơ-canh",
 }
-OWN_GROUP_ONLY = frozenset({"entrance"})
+# A class of these groups is offered through an alternative only to a box whose own
+# group is listed. field-20: "broken glass", "broken door" and "metal pipe" boxes
+# became windows and doors; "stain", "metal pipe", "gate" and "window" boxes became
+# text regions (9 boxes, none right). Screens, papers, bags and vehicles do carry text.
+ALTERNATIVE_FROM = {
+    "entrance": frozenset({"entrance"}),
+    "text_region": frozenset({"text_region", "device", "document", "personal_item", "vehicle"}),
+}
+# Weapon-like classes offered beside each other: a knife the detector calls "stick"
+# (field-20 market-2) had no blade option.
+WEAPON_SIBLINGS = {"stick_like": "blade_like", "blade_like": "stick_like"}
 PLACEMENT_GROUPS = frozenset(g for g, fields in GROUP_FIELDS.items() if "placement" in fields)
 
 
@@ -63,14 +80,15 @@ def candidate_classes(obj, max_classes=5, min_score=0.05):
     """The object's own class first, then its alternatives' classes, without repeats.
 
     A person is offered only to a person box: a bag's crop often shows its wearer. A
-    weapon-like class is offered only as the box's own class. A door, gate, window or
-    shutter is offered through an alternative only to a box of that group: field-20
-    turned "broken glass", "broken door" and "metal pipe" boxes into windows (6 of 34
-    windows were right).
+    weapon-like class is offered only as the box's own class or its sibling
+    (WEAPON_SIBLINGS). Entrance and text-region classes come through an alternative
+    only to a box of the groups ALTERNATIVE_FROM lists.
     """
     own = class_of(obj["label"])
     own_group = CLASS_GROUP[own] if own else None
     classes = [own] if own else []
+    if own in WEAPON_SIBLINGS:
+        classes.append(WEAPON_SIBLINGS[own])
     for alt in obj.get("alternatives") or []:
         if (alt.get("score") or 0) < min_score:
             continue
@@ -80,7 +98,7 @@ def candidate_classes(obj, max_classes=5, min_score=0.05):
             and cls not in classes
             and (cls != "person" or own == "person")
             and CLASS_GROUP[cls] != "weapon_like"
-            and (CLASS_GROUP[cls] not in OWN_GROUP_ONLY or own_group == CLASS_GROUP[cls])
+            and own_group in ALTERNATIVE_FROM.get(CLASS_GROUP[cls], {own_group})
         ):
             classes.append(cls)
         if len(classes) >= max_classes:
@@ -93,13 +111,63 @@ def specials(classes):
     return [NOT_REAL, BACKGROUND, OTHER] if person else [BACKGROUND, OTHER]
 
 
-def make_next_field(classes, scene, enabled):
+# object_check "choice" (field-v4j: the class question confirmed 108 of 149 false boxes
+# as its first option, the detector's label; most were a part of a person or of a
+# bigger thing, goods on a stall, a car door). Each group names the things its boxes
+# are mistaken for, as options that reject the box, and the candidate classes stand
+# after the first of them, never first.
+LOOKALIKES_VI = {
+    "part_of_person": "chỉ là thân, tay, đầu hay quần áo của một người, không phải vật riêng",
+    "stall_or_furniture": "quầy hàng, thùng, tủ, ghế, xe nôi trẻ em, đồ đạc đứng yên",
+    "vehicle_door": "cửa, đầu hay thân của xe ô tô",
+    "fence_or_wall": "hàng rào, lan can, tường, cửa sổ, cây, mặt tiền nhà",
+    "other_object": "khung tranh, hộp, gương, quạt, đồ vật khác",
+    "flat_object": "bao bì, hộp, khăn, nhãn dán trên vật, bàn phím, vật phẳng khác",
+}
+# field-v4k-obj, per option (false boxes removed / right ones lost): part_of_person
+# 17/4, fence_or_wall 6/0, stall_or_furniture 5/2; dropped: "a part of a vehicle"
+# 9/7 (parked cars and motorbikes half hidden) and "goods or decorations" 1/4
+# (plastic bags at a market are goods).
+GROUP_LOOKALIKES = {
+    "personal_item": ("part_of_person",),
+    "vehicle": ("stall_or_furniture",),
+    "entrance": ("vehicle_door", "fence_or_wall"),
+    "device": ("part_of_person", "other_object"),
+    "document": ("flat_object", "part_of_person"),
+}
+BACKGROUND_V2 = "chỉ là nền, bề mặt, hoặc khung chỉ ôm một phần nhỏ của một vật lớn hơn"
+
+
+def choice_applies(classes, style):
+    """Only groups with lookalikes (and people) get the "choice" question: on a text
+    region the reworded background turned 3 screen and paper texts of field-v4k-obj2
+    into tablets and sheets."""
+    if style != "choice" or not classes:
+        return False
+    if any(CLASS_GROUP[c] == "text_region" for c in classes):
+        # a tablet or a paper box that may be its text: field-v4k-final made 2 screen
+        # texts tablets and 2 paper texts sheets, and the lookalikes rejected none
+        return False
+    return classes[0] == "person" or CLASS_GROUP[classes[0]] in GROUP_LOOKALIKES
+
+
+def class_options(classes, style="legacy"):
+    """The class field's options in order: (lookalike, *classes, *lookalikes, *specials)."""
+    if not choice_applies(classes, style):
+        return (*classes, *specials(classes))
+    if classes[0] == "person":
+        return (NOT_REAL, *classes, BACKGROUND, OTHER)
+    look = GROUP_LOOKALIKES.get(CLASS_GROUP[classes[0]], ())
+    return (*look[:1], *classes, *look[1:], BACKGROUND, OTHER)
+
+
+def make_next_field(classes, scene, enabled, style="legacy"):
     """The EnumTemplate field order: class, then the chosen class's attributes."""
     no_colour = infrared(scene)
 
     def next_field(chosen):
         if "class" not in chosen:
-            return "class", (*classes, *specials(classes))
+            return "class", class_options(classes, style)
         cls = chosen["class"]
         if cls not in CLASS_GROUP or not enabled:
             return None
@@ -119,14 +187,22 @@ def describe_values(values):
     return " / ".join(f"{v} ({VALUE_VI.get(v, v)})" for v in shown)
 
 
-def question(classes, scene, enabled, hint=None):
+def option_vi(option, style="legacy"):
+    if option in CLASS_VI:
+        return CLASS_VI[option]
+    if option == BACKGROUND and style == "choice":
+        return BACKGROUND_V2
+    return LOOKALIKES_VI.get(option) or SPECIAL_VI[option]
+
+
+def question(classes, scene, enabled, hint=None, style="legacy"):
     """The prompt: class options, then the attributes of each candidate group."""
     lines = [
         "Xét vật nằm trong khung đỏ. Trả lời bằng JSON.",
         "class: vật trong khung đỏ là gì? Chọn một:",
     ]
-    lines += [f"- {c}: {CLASS_VI[c]}" for c in classes]
-    lines += [f"- {s}: {SPECIAL_VI[s]}" for s in specials(classes)]
+    shown = style if choice_applies(classes, style) else "legacy"
+    lines += [f"- {o}: {option_vi(o, shown)}" for o in class_options(classes, style)]
     if enabled:
         groups = list(dict.fromkeys(CLASS_GROUP[c] for c in classes))
         no_colour = infrared(scene)
@@ -150,6 +226,8 @@ def question(classes, scene, enabled, hint=None):
 def decide(cls, p, classes, min_p):
     if cls in (BACKGROUND, NOT_REAL):
         return "rejected", "not_real" if cls == NOT_REAL else BACKGROUND
+    if cls in LOOKALIKES_VI:
+        return "rejected", f"lookalike_{cls}"
     if cls == OTHER:
         return "uncertain", OTHER
     if cls not in classes:
@@ -233,16 +311,34 @@ CLASS_LOOKALIKES = {
 }
 
 
+# weapon_check "choice" (field-v4j: the yes/no question said "yes" to 22 of 23 false
+# weapon-like boxes: handrails, pipes of a stall, a flag pole, a barber's tools).
+WEAPON_LOOKALIKES = {
+    # not hoes and shovels: the scope counts a farm tool as stick-like (field-v4k-obj
+    # rejected both farmers' hoes as tools)
+    "tool_or_utensil": "đồ dùng: điện thoại, máy sấy, kéo cắt tóc, lược, ô, cán cờ, chổi",
+    "fixed_part": "thanh, ống, cột, tay vịn, khung gắn liền với công trình, đồ đạc hay xe",
+    "person_or_vehicle": "tay, chân, quần áo của người, hoặc một phần của xe",
+    "unclear": "không nhìn rõ",
+}
+
+
+def lookalikes_of(cls):
+    if CLASS_GROUP[cls] == "weapon_like":
+        return dict(WEAPON_LOOKALIKES)
+    return {**CLASS_LOOKALIKES.get(cls, {}), **LOOKALIKES}
+
+
 def trace_options(cls):
     """The lookalikes with the trace in the middle, so neither end favours it."""
-    plain = [*CLASS_LOOKALIKES.get(cls, {}), *LOOKALIKES]
+    plain = list(lookalikes_of(cls))
     middle = len(plain) // 2
     return (*plain[:middle], cls, *plain[middle:])
 
 
 def choice_question(cls, options):
     lines = ["Vùng trong khung đỏ là gì? Chọn một:"]
-    shown = {**LOOKALIKES, **CLASS_LOOKALIKES.get(cls, {})}
+    shown = lookalikes_of(cls)
     for option in options:
         text = f"{CLASS_VI[cls]} ({EXAMPLES[cls]})" if option == cls else shown[option]
         lines.append(f"- {option}: {text}")
@@ -259,14 +355,15 @@ def confirm_trace_choice(backend, pictures, obj, cls, min_p, record=None):
         16,
         template={"next_field": lambda chosen: None if chosen else ("answer", options)},
     )
+    short = "weapon" if CLASS_GROUP[cls] == "weapon_like" else "trace"
     if record:
-        record({"kind": "trace_check", "id": obj["id"], "class": cls, **answer})
+        record({"kind": f"{short}_check", "id": obj["id"], "class": cls, **answer})
     field = (answer.get("fields") or {}).get("answer", {})
     value, p = field.get("value", "unclear"), field.get("p", 0.0)
     if value != cls:
-        return "rejected", f"trace_{value}", p
+        return "rejected", f"{short}_{value}", p
     if p < min_p:
-        return "uncertain", "trace_low", p
+        return "uncertain", f"{short}_low", p
     return "confirmed", "", p
 
 
@@ -306,6 +403,19 @@ def confirm_text(backend, pictures, obj, min_p, record=None):
     if p < min_p:
         return "uncertain", "text_low", p
     return "confirmed", "", p
+
+
+def weak_source(obj, cls, p, rule):
+    """A box only one detector found at a low score, confirmed below `min_p`
+    (field-v4j: OWLv2-only boxes under 0.22 confirmed below 0.95 were 14 false, 1 right).
+    """
+    if not rule or CLASS_GROUP.get(cls) == "text_region":
+        return False  # field-v4k-obj: 3 of its 6 right losses were text regions
+    return (
+        obj.get("score_source") == rule["source"]
+        and (obj.get("score") or 0.0) < rule["max_score"]
+        and p < rule["min_p"]
+    )
 
 
 def in_scene(cls, scene, off=()):
@@ -366,11 +476,12 @@ def check_object(backend, views, obj, box, scene, config, record=None):
             if verdict == "uncertain" or not things:
                 return stopped(why, text_p, verdict)
             classes = things
+    style = config.get("object_check", "legacy")
     answer = backend.write(
-        [*pictures, question(classes, scene, enabled, obj.get("placement_hint"))],
+        [*pictures, question(classes, scene, enabled, obj.get("placement_hint"), style)],
         SYSTEM,
         config.get("object_tokens", 160),
-        template={"next_field": make_next_field(classes, scene, enabled)},
+        template={"next_field": make_next_field(classes, scene, enabled, style)},
     )
     if record:
         record({"kind": "object", "id": obj["id"], **answer})
@@ -378,11 +489,16 @@ def check_object(backend, views, obj, box, scene, config, record=None):
     cls = fields.get("class", {}).get("value", OTHER)
     p = fields.get("class", {}).get("p", 0.0)
     status, reason = decide(cls, p, classes, config.get("class_min_p", 0.5))
+    if status == "confirmed" and weak_source(obj, cls, p, config.get("weak_source")):
+        status, reason = "uncertain", "weak_source"
     check_p = text_p
     group = CLASS_GROUP.get(cls)
-    if status != "rejected" and group == "trace" and config.get("trace_check") == "choice":
+    choice = (group == "trace" and config.get("trace_check") == "choice") or (
+        group == "weapon_like" and config.get("weapon_check") == "choice"
+    )
+    if status != "rejected" and choice:
         verdict, why, check_p = confirm_trace_choice(
-            backend, pictures, obj, cls, config.get("trace_min_p", 0.8), record
+            backend, pictures, obj, cls, config.get(CHECKED_GROUPS[group], 0.8), record
         )
         if verdict != "confirmed":
             status, reason = verdict, why
