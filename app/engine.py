@@ -10,22 +10,27 @@ runs either way. It needs VRAM for DINO, OWLv2 and Qwen at once.
 import threading
 from pathlib import Path
 
+from app.checkpoint import QWEN_DIRECTORY
 from app.profiles import DEFAULT_PROFILE
-
-QWEN_DIRECTORY = "Huihui-Qwen3.5-2B-abliterated"
 
 
 class Persistent:
-    """A detector run_image may load and close per image; it loads once in fact."""
+    """A detector run_image may load and close per image; it loads once in fact.
+
+    A run asking for another grounding checkpoint replaces the loaded detectors.
+    """
 
     def __init__(self, factory):
-        self.factory, self.inner = factory, None
+        self.factory, self.inner, self.key = factory, None, None
 
-    def __call__(self, models_root):
+    def __call__(self, models_root, grounding="dino"):
+        key = (str(models_root), grounding)
+        if self.inner is not None and self.key != key:
+            self.shutdown()
         if self.inner is None:
-            inner = self.factory(models_root)
+            inner = self.factory(models_root, grounding=grounding)
             inner.load()
-            self.inner = inner
+            self.inner, self.key = inner, key
         return self
 
     def load(self):
@@ -40,13 +45,13 @@ class Persistent:
     def shutdown(self):
         if self.inner is not None:
             self.inner.close()
-            self.inner = None
+            self.inner = self.key = None
 
 
 class Engine:
     def __init__(self, models_root, detector_factory=None, caption_loader=None):
         from app.detection import DetectionBackend
-        from app.region_token_backend import load_runtime
+        from app.qwen_backend import load_runtime
 
         self.models_root = Path(models_root)
         self.detectors = Persistent(detector_factory or DetectionBackend)
@@ -83,3 +88,19 @@ class Engine:
     def close(self):
         self.detectors.shutdown()
         self.backend = None
+
+    def release(self):
+        """Close the models and hand their GPU memory back (after an out-of-memory
+        error, or when the server has been idle and the GPU is shared)."""
+        import gc
+
+        with self.lock:
+            self.close()
+            gc.collect()
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except ImportError:
+                pass

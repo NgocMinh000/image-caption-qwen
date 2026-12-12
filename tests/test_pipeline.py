@@ -5,16 +5,20 @@ import uuid
 import pytest
 from PIL import Image
 
+from app.detection import plan_forwards
 from app.pipeline import run_image
+from app.profiles import PROFILES
 from app.storage import read
+from tests.tests_support import person_backend
+
+FORWARDS = len(plan_forwards(PROFILES["v4"]["detection"]))
 
 
 class Detector:
     events = []
     fail = False
-    empty = False
 
-    def __init__(self, root):
+    def __init__(self, root, grounding="dino"):
         pass
 
     def load(self):
@@ -25,7 +29,7 @@ class Detector:
         if self.fail:
             raise ValueError("detector failed")
         on_forward("completed")
-        if group != "person" or self.empty:
+        if group != "person":
             return {"boxes": [], "scores": [], "text_labels": []}
         return {"boxes": [[0, 0, 32, 32]], "scores": [0.9], "text_labels": ["person"]}
 
@@ -33,54 +37,36 @@ class Detector:
         self.events.append("close-detectors")
 
 
-class Caption:
-    manifest = {"checkpoint": {"repo_id": "test-fixture"}}
-
-    def verify_native_parity(self, image):
-        Detector.events.append("parity")
-        return {"fixture": True}
-
-    def caption(self, image, rows, attempt):
-        Detector.events.append("caption")
-        return {
-            "caption": "Người.",
-            "relations": [],
-            "objects": [
-                {
-                    "id": row["id"],
-                    "name_vi": "Người",
-                    "description_vi": "Người.",
-                    "status": "confirmed",
-                    "duplicate_of": None,
-                }
-                for row in rows
-            ],
-        }
+def caption_loader(path):
+    Detector.events.append("load-caption")
+    return person_backend()
 
 
 @pytest.fixture
 def image(tmp_path):
     Detector.events = []
-    Detector.fail = Detector.empty = False
+    Detector.fail = False
     path = tmp_path / "source.png"
     Image.new("RGB", (96, 64), "white").save(path)
     return path
 
 
-def test_image_entry_point_unloads_before_caption_and_reuses_frozen_detection(image, tmp_path):
+def test_qwen_loads_first_detectors_close_and_frozen_detection_is_reused(image, tmp_path):
     first = tmp_path / str(uuid.uuid4())
     result = run_image(
         image,
         tmp_path,
         first,
         detector_factory=Detector,
-        caption_loader=lambda path: Caption(),
-        profile="v1",
+        caption_loader=caption_loader,
     )
-    assert Detector.events == ["load-detectors", "close-detectors", "parity", "caption"]
-    assert result["detection_forwards"] == 12
-    assert result["objects"][0]["bbox_2d"] == [0, 0, 32, 32]
-    assert len(read(first / "detection/response.json")["result"]["forward_ledger"]) == 12
+    # v4: the scene gate decides what detection asks, so Qwen is loaded first.
+    assert Detector.events == ["load-caption", "load-detectors", "close-detectors"]
+    assert result["detection_forwards"] == FORWARDS
+    assert result["objects"][0]["bbox"] == [0, 0, 32, 32]
+    assert result["objects"][0]["status"] == "confirmed"
+    assert result["caption"] == "Một người đứng."
+    assert len(read(first / "detection/response.json")["result"]["forward_ledger"]) == FORWARDS
     Detector.events = []
     second = tmp_path / str(uuid.uuid4())
     reused = run_image(
@@ -88,38 +74,30 @@ def test_image_entry_point_unloads_before_caption_and_reuses_frozen_detection(im
         tmp_path,
         second,
         detection_path=first / "detection/response.json",
-        caption_loader=lambda path: Caption(),
-        profile="v1",
+        caption_loader=caption_loader,
     )
     assert reused["detection_forwards"] == 0
-    assert Detector.events == ["parity", "caption"]
+    assert Detector.events == ["load-caption"]
 
 
-@pytest.mark.parametrize("mode", ["failed", "empty"])
-def test_detection_failure_and_empty_results_never_load_qwen(image, tmp_path, mode):
-    Detector.fail, Detector.empty = mode == "failed", mode == "empty"
+def test_a_detection_failure_closes_the_detectors_and_is_archived(image, tmp_path):
+    Detector.fail = True
     output = tmp_path / str(uuid.uuid4())
-
-    def forbidden(path):
-        pytest.fail("Qwen should not load")
-
     with pytest.raises(ValueError):
         run_image(
             image,
             tmp_path,
             output,
             detector_factory=Detector,
-            caption_loader=forbidden,
-            profile="v1",
+            caption_loader=caption_loader,
         )
-    assert Detector.events == ["load-detectors", "close-detectors"]
+    assert Detector.events == ["load-caption", "load-detectors", "close-detectors"]
     assert read(output / "manifest.json")["status"] == "error"
     assert read(output / "response.json")["status"] == "error"
-    if mode == "failed":
-        assert (
-            read(output / "detection/response.json")["result"]["forward_ledger"][0]["status"]
-            == "started"
-        )
+    assert (
+        read(output / "detection/response.json")["result"]["forward_ledger"][0]["status"]
+        == "started"
+    )
 
 
 def test_output_cannot_be_overwritten_and_different_image_cannot_reuse_detection(image, tmp_path):
@@ -134,6 +112,7 @@ def test_output_cannot_be_overwritten_and_different_image_cannot_reuse_detection
             tmp_path,
             tmp_path / str(uuid.uuid4()),
             detection_path=first / "detection/response.json",
+            caption_loader=caption_loader,
         )
 
 
@@ -144,7 +123,6 @@ def test_owl_adapter_uses_pinned_processor_api_and_original_image_coordinates(im
     from transformers import BatchFeature, Owlv2ImageProcessor, Owlv2Processor
 
     from app.detection import DetectionBackend
-    from app.pipeline import DEFAULT_THRESHOLDS
 
     class Processor:
         image_processor = Owlv2ImageProcessor()
@@ -163,7 +141,8 @@ def test_owl_adapter_uses_pinned_processor_api_and_original_image_coordinates(im
         pred_boxes=torch.tensor([[[0.5, 0.5, 0.2, 0.2]]]),
     )
     events = []
-    result = backend.detect("owlv2", Image.open(image), "person", DEFAULT_THRESHOLDS, events.append)
+    thresholds = PROFILES["v4"]["detection"]["thresholds"]
+    result = backend.detect("owlv2", Image.open(image), "person", thresholds, events.append)
     assert events == ["started", "completed"]
     assert result["text_labels"] == ["person"]
     assert result["boxes"][0] == pytest.approx([38.4, 38.4, 57.6, 57.6])

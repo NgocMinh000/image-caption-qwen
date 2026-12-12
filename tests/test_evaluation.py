@@ -11,7 +11,7 @@ from evaluation.lexicon import DETECTOR_LABELS, coco_categories, mentions
 from evaluation.metrics import caption_objects, match, score_image, summarize
 from evaluation.systems import PipelineRunner, load_predictions, run
 from scripts.evaluate import score_run, table
-from tests.tests_support import EchoDetector, ParityCaption
+from tests.tests_support import EchoDetector, person_backend
 
 
 def categories(text):
@@ -45,7 +45,7 @@ def test_detector_labels_cover_catalog_labels_and_merged_phrases():
     assert {label for labels in DETECTOR_LABELS.values() for label in labels} <= catalog
     assert coco_categories("Cell Phone") == {"cell phone"}
     assert coco_categories("knife kitchen knife") == {"knife"}
-    assert coco_categories("shirt") == set()
+    assert coco_categories("door") == set()
 
 
 def image_row(objects, width=100, height=100):
@@ -98,7 +98,7 @@ def test_summary_reports_recall_by_size_and_verification():
         "detections": [
             {"label": "person", "bbox": [0, 0, 40, 80], "score": 0.9, "status": "confirmed"},
             {"label": "car", "bbox": [100, 100, 150, 150], "score": 0.8, "status": "confirmed"},
-            {"label": "cup", "bbox": [150, 0, 160, 10], "score": 0.4, "status": "rejected"},
+            {"label": "backpack", "bbox": [150, 0, 160, 10], "score": 0.4, "status": "rejected"},
         ],
         "latency_ms": 10.0,
     }
@@ -201,7 +201,7 @@ def test_pipeline_system_end_to_end_with_substitute_models(tmp_path):
 
     def loader(path):
         loads.append(path)
-        return ParityCaption()
+        return person_backend()
 
     system = PipelineRunner(tmp_path, detector_factory=EchoDetector, loader=loader)
     out = tmp_path / "pipeline"

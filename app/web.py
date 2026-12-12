@@ -5,11 +5,16 @@
 Jobs run one at a time on one Engine (models stay loaded between jobs). Every job is
 a normal run_image archive under --output, plus job.json, so history survives a
 restart. The page polls /api/jobs/<id> while a job runs.
+
+The GPU may be shared (evaluation runs, other users): after --idle-unload seconds
+without a job the models are released, and an out-of-memory error releases them
+too, so the next job starts from a clean GPU.
 """
 
 import hashlib
 import json
 import queue
+import shutil
 import threading
 import time
 import uuid
@@ -18,34 +23,62 @@ from typing import Annotated
 
 from app.grounding_catalog import CATEGORY_COLORS, GROUP_LABELS
 from app.profiles import DEFAULT_PROFILE, PROFILES, resolve
+from app.results import all_objects
+from app.schema import CLASS_GROUP, CLASS_VI, FIELD_VI, GROUP_VI, SCENE_FIELDS
 from app.storage import read, save
+from app.vision_registry import GROUNDING_MODELS, MODELS
 
 STATIC = Path(__file__).parent / "static"
-GROUP_TITLES = {
-    "person": "Người",
-    "vehicle": "Phương tiện",
-    "electronic_device": "Thiết bị điện tử",
-    "personal_asset": "Đồ vật cá nhân",
-    "tool_or_weapon_like": "Công cụ, vật giống vũ khí",
-    "document": "Giấy tờ",
-}
+GROUP_TITLES = {g: v[:1].upper() + v[1:] for g, v in GROUP_VI.items()}
 STAGES = [
     "queued",
     "normalize",
-    "detect",
-    "select",
     "load_caption",
-    "encode",
-    "generate",
-    "validate",
+    "gate",
+    "detect",
+    "ground",
+    "select",
+    "verify",
+    "write",
     "done",
 ]
+
+
+def stages_of(profile):
+    """The stages a profile's jobs go through, in order."""
+    PROFILES[profile]  # unknown profile -> KeyError
+    return list(STAGES)
+
+
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+PREVIEW_WIDTHS = {"thumb": 360, "large": 1800}
+FINISHED = ("ok", "error", "cancelled")
+
+
+def out_of_memory(exc):
+    text = f"{getattr(exc, 'code', '')} {type(exc).__name__} {exc}".lower()
+    return "out of memory" in text or "out_of_memory" in text or "outofmemory" in text
+
+
+def preview(source, target, width):
+    """A JPEG of the upload in the result's frame (EXIF-oriented), at most `width`
+    wide; written once next to the job."""
+    from PIL import Image, ImageOps
+
+    if not target.exists():
+        with Image.open(source) as opened:
+            image = ImageOps.exif_transpose(opened)
+            if image.mode != "RGB":
+                image = image.convert("RGB")
+            image.thumbnail((width, width * 4))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            image.save(target, "JPEG", quality=86)
+    return target
 
 
 class Jobs:
-    def __init__(self, engine, root):
-        self.engine, self.root = engine, Path(root)
+    def __init__(self, engine, root, idle_unload=0):
+        self.engine, self.root, self.idle_unload = engine, Path(root), idle_unload
         self.root.mkdir(parents=True, exist_ok=True)
         self.items, self.queue, self.lock = {}, queue.Queue(), threading.Lock()
         for path in sorted(self.root.glob("*/job.json")):
@@ -95,7 +128,13 @@ class Jobs:
 
     def work(self):
         while True:
-            job_id = self.queue.get()
+            try:
+                job_id = self.queue.get(timeout=self.idle_unload or None)
+            except queue.Empty:
+                status = self.engine.status()
+                if status["detectors_loaded"] or status["caption_loaded"]:
+                    self.engine.release()
+                continue
             job = self.items.get(job_id)
             if job is None or job["status"] != "queued":
                 continue
@@ -116,6 +155,12 @@ class Jobs:
                     error=getattr(exc, "code", None) or type(exc).__name__,
                     message=str(exc)[:600],
                 )
+                if out_of_memory(exc):
+                    job["message"] = (
+                        "GPU hết bộ nhớ (có tiến trình khác đang dùng GPU?). Model đã được "
+                        "giải phóng; thử chạy lại khi GPU rảnh. " + job["message"]
+                    )[:600]
+                    self.engine.release()
             job["finished"] = time.time()
             self.persist(job)
 
@@ -125,6 +170,16 @@ class Jobs:
             return False
         job.update(status="cancelled", finished=time.time())
         self.persist(job)
+        return True
+
+    def remove(self, job_id):
+        """Delete a finished job and its archive (the upload stays: others may share it)."""
+        job = self.items.get(job_id)
+        if job is None or job["status"] not in FINISHED:
+            return False
+        with self.lock:
+            self.items.pop(job_id, None)
+        shutil.rmtree(self.root / job_id, ignore_errors=True)
         return True
 
     def detail(self, job_id):
@@ -143,6 +198,7 @@ class Jobs:
                 "objects": result.get("objects", []),
                 "latency_ms": result.get("latency_ms"),
                 "forwards": result.get("detection_forwards"),
+                "grounding": result.get("grounding", "dino"),
                 "image": result.get("image"),
             }
         return body
@@ -176,22 +232,34 @@ class Jobs:
         if job["status"] == "ok" and response.exists():
             result = read(response).get("result", {})
             out["caption"] = result.get("caption")
+            if result.get("result_layout") == "v4":
+                kept = [o for k in ("objects", "text_regions", "traces") for o in result.get(k, [])]
+                out["needs_review"] = sum(bool(o.get("needs_review")) for o in kept)
+                out["needs_ocr"] = sum(bool(o.get("attributes", {}).get("needs_ocr")) for o in kept)
             statuses = {}
-            for obj in result.get("objects", []):
+            for obj in all_objects(result):
                 statuses[obj.get("status")] = statuses.get(obj.get("status"), 0) + 1
             out["statuses"] = statuses
             out["total_ms"] = result.get("total_ms")
+            out["counts"] = {
+                k: sum(o.get("status") == "confirmed" for o in result.get(k, []))
+                for k in ("objects", "text_regions", "traces")
+            }
+            image = result.get("image") or {}
+            out["size"] = [image.get("width"), image.get("height")]
+        elif job["status"] == "error":
+            out["message"] = job.get("message")
         return out
 
 
-def create_app(engine, root):
+def create_app(engine, root, idle_unload=0):
     from fastapi import FastAPI, File, Form, HTTPException, UploadFile
     from fastapi.responses import FileResponse
     from fastapi.staticfiles import StaticFiles
 
     from app.caption import CaptionSettings
 
-    jobs = Jobs(engine, root)
+    jobs = Jobs(engine, root, idle_unload)
     limits = CaptionSettings(_env_file=None)
     app = FastAPI(title="Caption lab", docs_url="/api/docs")
     app.state.jobs = jobs
@@ -209,9 +277,9 @@ def create_app(engine, root):
                     "title": p["title"],
                     "thresholds": p["detection"]["thresholds"],
                     "max_regions": p["selection"]["max_regions"],
-                    "thinking": p["caption"]["thinking"],
                     "visual": p["caption"]["visual"],
                     "seed": p["caption"].get("seed", 0),
+                    "detector": p["detection"]["grounding"],
                 }
                 for name, p in PROFILES.items()
             },
@@ -219,7 +287,12 @@ def create_app(engine, root):
                 g: {"title": GROUP_TITLES[g], "color": CATEGORY_COLORS[g], "labels": len(labels)}
                 for g, labels in GROUP_LABELS.items()
             },
-            "stages": STAGES,
+            "classes": {c: {"group": g, "title": CLASS_VI[c]} for c, g in CLASS_GROUP.items()},
+            "fields": FIELD_VI,
+            "scene_fields": list(SCENE_FIELDS),
+            "detectors": {name: MODELS[name]["title"] for name in GROUNDING_MODELS},
+            "stages": list(STAGES),
+            "profile_stages": {name: stages_of(name) for name in PROFILES},
             "max_upload_bytes": limits.max_upload_bytes,
         }
 
@@ -234,7 +307,22 @@ def create_app(engine, root):
         except ImportError:
             pass
         waiting = sum(j["status"] == "queued" for j in jobs.items.values())
-        return {**engine.status(), "queued": waiting, "device": device}
+        memory = None
+        try:
+            import torch
+
+            if torch.cuda.is_initialized():  # never start a CUDA context just to ask
+                free, total = torch.cuda.mem_get_info()
+                memory = {"free_mb": free // 2**20, "total_mb": total // 2**20}
+        except (ImportError, RuntimeError):
+            pass
+        return {
+            **engine.status(),
+            "queued": waiting,
+            "device": device,
+            "gpu_memory": memory,
+            "idle_unload_s": jobs.idle_unload,
+        }
 
     @app.post("/api/jobs")
     async def submit(
@@ -272,9 +360,28 @@ def create_app(engine, root):
 
     @app.delete("/api/jobs/{job_id}")
     def cancel(job_id: str):
-        if not jobs.cancel(job_id):
-            raise HTTPException(409, "Chỉ huỷ được job đang chờ")
-        return {"cancelled": job_id}
+        """A queued job is cancelled; a finished one is deleted with its archive."""
+        if job_id not in jobs.items:
+            raise HTTPException(404, "Không có job này")
+        if jobs.cancel(job_id):
+            return {"cancelled": job_id}
+        if jobs.remove(job_id):
+            return {"deleted": job_id}
+        raise HTTPException(409, "Job đang chạy, chưa xoá được")
+
+    @app.get("/api/jobs/{job_id}/image")
+    def image(job_id: str, size: str = "large"):
+        job = jobs.items.get(job_id)
+        if job is None or not Path(job["image"]["upload"]).is_file():
+            raise HTTPException(404, "Không có ảnh nguồn")
+        if size not in PREVIEW_WIDTHS:
+            raise HTTPException(422, f"size phải là {' hoặc '.join(PREVIEW_WIDTHS)}")
+        target = jobs.root / job_id / f"preview-{size}.jpg"
+        try:
+            path = preview(job["image"]["upload"], target, PREVIEW_WIDTHS[size])
+        except OSError as exc:
+            raise HTTPException(415, "Không đọc được ảnh") from exc
+        return FileResponse(path, headers={"Cache-Control": "max-age=86400"})
 
     @app.get("/api/jobs/{job_id}/source")
     def source(job_id: str):
@@ -309,8 +416,14 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("outputs/web"))
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8090)
+    parser.add_argument(
+        "--idle-unload",
+        type=float,
+        default=600,
+        help="release the models after this many idle seconds (0: keep them)",
+    )
     args = parser.parse_args()
-    app = create_app(Engine(args.models_root), args.output)
+    app = create_app(Engine(args.models_root), args.output, args.idle_unload)
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 
 

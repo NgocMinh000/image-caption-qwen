@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "qwen-region-caption"
 version = "0.10.0"
-description = "Vietnamese image captions from DINO/OWLv2 boxes and Qwen3.5 visual embeddings"
+description = "Vietnamese image captions from DINO/OWLv2 boxes verified and described by Qwen3.5"
 requires-python = ">=3.11"
 dependencies = [
   "Pillow>=11.3,<13",

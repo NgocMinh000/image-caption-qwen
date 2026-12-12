@@ -31,9 +31,7 @@ def ratio(numerator, denominator):
 def caption_objects(caption, image):
     present = {o["category"] for o in image["objects"]}
     area = image["width"] * image["height"]
-    salient = {
-        o["category"] for o in image["objects"] if o["area"] >= SALIENT_AREA * area
-    }
+    salient = {o["category"] for o in image["objects"] if o["area"] >= SALIENT_AREA * area}
     found = mentions(caption)
     named = set()
     wrong = []
@@ -98,8 +96,7 @@ def match(predictions, image, iou_threshold=MATCH_IOU):
         elif overlapped:
             outcomes[i] = {"outcome": "duplicate"}
         elif any(
-            c["category"] in names and ioa(pred["bbox"], c["bbox"]) >= iou_threshold
-            for c in crowds
+            c["category"] in names and ioa(pred["bbox"], c["bbox"]) >= iou_threshold for c in crowds
         ):
             outcomes[i] = {"outcome": "crowd"}
         else:
@@ -109,9 +106,7 @@ def match(predictions, image, iou_threshold=MATCH_IOU):
 
 def agnostic_hits(predictions, truths, iou_threshold=MATCH_IOU):
     """Objects any box localizes, whatever its label: separates finding from naming."""
-    return [
-        any(iou(p["bbox"], t["bbox"]) >= iou_threshold for p in predictions) for t in truths
-    ]
+    return [any(iou(p["bbox"], t["bbox"]) >= iou_threshold for p in predictions) for t in truths]
 
 
 def detection(predictions, image):

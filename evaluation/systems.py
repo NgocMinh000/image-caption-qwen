@@ -2,7 +2,7 @@
 
 Systems:
   baseline  Qwen captions the whole image directly; the reference the pipeline must beat.
-  pipeline  the project's run_image: detectors, region tokens, one Qwen generation.
+  pipeline  the project's run_image: the profile's Qwen calls and detectors (v4).
   detector  run_image(detect_only=True): boxes only, for recall and threshold work.
 
 Models load once per run through app.engine.Engine, so a run needs VRAM for DINO,
@@ -15,6 +15,7 @@ import traceback
 import uuid
 from pathlib import Path
 
+from app.results import all_objects
 from app.storage import read, save
 
 BASELINE_PROMPT = (
@@ -79,20 +80,33 @@ def boxes(objects, skipped_ids=()):
 
 class PipelineRunner:
     def __init__(
-        self, models_root, detect_only=False, detector_factory=None, loader=None, profile="v2"
+        self,
+        models_root,
+        detect_only=False,
+        detector_factory=None,
+        loader=None,
+        profile=None,
+        overrides=None,
     ):
         from app.engine import Engine
 
         self.engine = Engine(models_root, detector_factory, loader)
-        self.detect_only, self.profile = detect_only, profile
+        from app.profiles import DEFAULT_PROFILE
+
+        self.detect_only, self.overrides = detect_only, overrides
+        self.profile = profile or DEFAULT_PROFILE
 
     def __call__(self, image_path, run_dir):
         result = self.engine.run(
-            image_path, run_dir, profile=self.profile, detect_only=self.detect_only
+            image_path,
+            run_dir,
+            profile=self.profile,
+            overrides=self.overrides,
+            detect_only=self.detect_only,
         )
         if self.detect_only:
             return {"detections": boxes(result["objects"])}
-        return {"caption": result["caption"], "detections": boxes(result["objects"])}
+        return {"caption": result["caption"], "detections": boxes(all_objects(result))}
 
     def partial(self, run_dir):
         """Boxes from a failed run, when detection finished before the failure."""

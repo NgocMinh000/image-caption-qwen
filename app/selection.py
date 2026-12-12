@@ -1,8 +1,8 @@
-"""Choose which detector boxes reach the caption model, and merge results back."""
+"""Choose which detector boxes reach the caption model."""
 
-import copy
 import math
 
+from app.caption import CaptionError
 from app.vision_results import concept, iou
 
 MAX_REGIONS = 31
@@ -86,13 +86,28 @@ def select_regions(
     max_per_label=None,
     person_weight=1.0,
     apparel_weight=1.0,
+    max_people=None,
+    label_limited=None,
+    one_family=False,
+    detector_first=False,
 ):
     """Drop overlapping boxes of the same concept family, then keep the top `limit`.
 
     A family groups near-synonyms (knife/kitchen knife, car/taxi, paper/document), so
     one object reported under two labels reaches the caption model once. With
     contain_threshold, a box mostly inside another of its family is a duplicate too;
-    max_per_label keeps eight parked cars from taking every slot.
+    max_per_label keeps eight parked cars from taking every slot. With max_people,
+    people do not count toward `limit` and have a cap of their own: a caption model
+    that sees each region on its own has no context reason to drop a person.
+
+    label_limited(obj) narrows max_per_label to the objects it accepts. With
+    one_family, every label is one family for overlap (IoU only, not containment):
+    text regions that Qwen grounding names "sign", "printed text" and "product label"
+    over one logo are one region, while a house number inside a shop sign stays.
+
+    With detector_first, boxes only Qwen grounding found rank after every detector
+    box: where both cover one sign, the detector's box and label are kept (field-v4i
+    lost 5 detector signs to grounding boxes of the wrong type).
 
     Returns (selected objects in original order, skipped records). Runs before any
     caption model loads, so crowded scenes no longer fail after the expensive steps.
@@ -100,9 +115,12 @@ def select_regions(
     weight = image_size if rank_by_area else None
     order = sorted(
         range(len(objects)),
-        key=lambda i: priority(objects[i], i, weight, person_weight, apparel_weight),
+        key=lambda i: (
+            detector_first and objects[i].get("source") == "qwen_grounding",
+            priority(objects[i], i, weight, person_weight, apparel_weight),
+        ),
     )
-    kept, skipped, per_label = [], [], {}
+    kept, skipped, per_label, people = [], [], {}, 0
     for i in order:
         obj = objects[i]
         if image_size and (min_side or min_area) and too_small(obj, image_size, min_side, min_area):
@@ -113,14 +131,18 @@ def select_regions(
             (
                 k
                 for k in kept
-                if concept(objects[k]["label"]) == family
-                and (
-                    iou(objects[k]["bbox_2d"], obj["bbox_2d"]) >= iou_threshold
-                    or (
-                        contain_threshold is not None
-                        and contained(objects[k]["bbox_2d"], obj["bbox_2d"]) >= contain_threshold
+                if (
+                    concept(objects[k]["label"]) == family
+                    and (
+                        iou(objects[k]["bbox_2d"], obj["bbox_2d"]) >= iou_threshold
+                        or (
+                            contain_threshold is not None
+                            and contained(objects[k]["bbox_2d"], obj["bbox_2d"])
+                            >= contain_threshold
+                        )
                     )
                 )
+                or (one_family and iou(objects[k]["bbox_2d"], obj["bbox_2d"]) >= iou_threshold)
             ),
             None,
         )
@@ -138,32 +160,65 @@ def select_regions(
         elif (
             max_per_label is not None
             and family != "person"  # every person matters; the cap is for parked cars
+            and (label_limited is None or label_limited(obj))
             and per_label.get(family, 0) >= max_per_label
         ):
             skipped.append({"id": obj["id"], "reason": "label_limit"})
-        elif len(kept) >= limit:
+        elif (
+            people >= max_people
+            if max_people is not None and family == "person"
+            else len(kept) - (people if max_people is not None else 0) >= limit
+        ):
             skipped.append({"id": obj["id"], "reason": "region_limit"})
         else:
             kept.append(i)
             per_label[family] = per_label.get(family, 0) + 1
+            people += family == "person"
     kept.sort()
     return [objects[i] for i in kept], skipped
 
 
-def merge_objects(source_objects, verified, skipped):
-    """Every detector object appears once: verified fields, or the reason it was skipped."""
-    by_id = {obj["id"]: obj for obj in verified}
-    reasons = {row["id"]: row for row in skipped}
-    merged = []
-    for obj in source_objects:
-        if obj["id"] in by_id:
-            merged.append({**copy.deepcopy(obj), **by_id[obj["id"]]})
-        else:
-            merged.append(
-                {
-                    **copy.deepcopy(obj),
-                    "status": "not_captioned",
-                    "not_captioned": reasons.get(obj["id"], {"reason": "unknown"}),
-                }
+def evidence(objects, width, height):
+    """Rows the caption model works from: one per selected box, in pixels and percent."""
+    rows = []
+    seen = set()
+    for item in objects:
+        identifier = item["id"]
+        box = item["bbox_2d"]
+        if (
+            not isinstance(identifier, str)
+            or not identifier
+            or identifier in seen
+            or not isinstance(box, list)
+            or len(box) != 4
+            or any(
+                isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                for v in box
             )
-    return merged
+            or not (0 <= box[0] < box[2] <= width and 0 <= box[1] < box[3] <= height)
+        ):
+            raise CaptionError("invalid_detection_evidence")
+        seen.add(identifier)
+        box = [float(v) for v in box]
+        col = min(2, int((box[0] + box[2]) / 2 / width * 3))
+        row = min(2, int((box[1] + box[3]) / 2 / height * 3))
+        position = (
+            ("trên trái", "trên giữa", "trên phải"),
+            ("giữa trái", "chính giữa", "giữa phải"),
+            ("dưới trái", "dưới giữa", "dưới phải"),
+        )[row][col]
+        rows.append(
+            {
+                "id": identifier,
+                "detector_label": item["label"],
+                "score": item.get("score"),
+                "bbox_pixels": box,
+                "bbox_percent": [
+                    round(v / (width if i % 2 == 0 else height) * 100, 4) for i, v in enumerate(box)
+                ],
+                "position_vi": "Vùng " + position + " trong khung ảnh",
+                "category": item.get("category"),
+                "alternatives": item.get("alternatives", []),
+            }
+        )
+    return rows

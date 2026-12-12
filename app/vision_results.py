@@ -119,8 +119,8 @@ def nms(objects, threshold=0.5):
 def fuse(dino, owl, threshold=0.6, weighted=False):
     """Pair DINO and OWLv2 boxes of the same concept one to one by IoU.
 
-    weighted=False (v1): the pair keeps DINO's box and score.
-    weighted=True (v2): labels match by concept family, the pair's box is the
+    weighted=False: labels must match exactly; the pair keeps DINO's box and score.
+    weighted=True (the profiles' setting): labels match by concept family, the pair's box is the
     score-weighted mean of both, and its score 1-(1-a)(1-b) rewards agreement.
     """
     pairs = []

@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PIL import Image, ImageDraw  # noqa: E402
 
+from app.checkpoint import QWEN_DIRECTORY  # noqa: E402
 from app.storage import save  # noqa: E402
 
 COLORS = {
@@ -116,7 +117,7 @@ def box_text(box, fmt, original, resized):
         ]
         return json.dumps({"bbox_2d": scaled})
     if fmt == "percent":
-        # The notation app/grounded_prompt.evidence() computes as bbox_percent.
+        # The notation app/selection.evidence() computes as bbox_percent.
         percent = [round(v / (width if i % 2 == 0 else height) * 100, 4) for i, v in enumerate(box)]
         return json.dumps(percent) + " (percent of image width and height)"
     if fmt == "box_tokens_1000":
@@ -412,7 +413,7 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--model", type=Path, default=Path("models/Huihui-Qwen3.5-2B-abliterated"))
+    parser.add_argument("--model", type=Path, default=Path("models") / QWEN_DIRECTORY)
     parser.add_argument("--output", type=Path, required=True, help="New directory for results")
     parser.add_argument(
         "--scenes", type=int, default=len(SCENE_SIZES), choices=range(1, len(SCENE_SIZES) + 1)
@@ -422,7 +423,7 @@ def main():
         "--thinking",
         choices=["off", "on", "both"],
         default="off",
-        help="Qwen3.5-2B defaults to non-thinking; 'both' runs the probe twice",
+        help="Qwen3.5 defaults to non-thinking here; 'both' runs the probe twice",
     )
     parser.add_argument(
         "--image", type=Path, action="append", default=[], help="Real photo (repeatable)"
@@ -431,7 +432,7 @@ def main():
     args = parser.parse_args()
     if args.output.exists():
         raise SystemExit("Output exists; choose a new directory")
-    from app.region_token_backend import load_runtime
+    from app.qwen_backend import load_runtime
 
     backend = load_runtime(args.model)
     modes = {"off": [False], "on": [True], "both": [False, True]}[args.thinking]
